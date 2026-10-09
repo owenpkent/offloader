@@ -483,12 +483,19 @@ read of the source compared with `--verify full`. See [`docs/performance.md`](do
 offloader-gui          # or: offloader gui
 ```
 
+![The desktop app: drive panel, source, destinations and the queue strip](docs/images/app-main.png)
+
 One screen: drop a card or folder on **Source**, add one or more
 **Destinations** (or press *Dest* on a drive), and press **Start offload**.
 The checksum, verification depth, reports, profile and the rest sit behind an
 **Advanced** disclosure and are remembered between runs, so the common case is
 three things and a button. A one-line readout beside the disclosure shows what
-the next job will do even when it is collapsed.
+the next job will do even when it is collapsed. Nothing on the main screen
+scrolls at 1280 × 800; the rules behind that are in
+[`docs/ui-philosophy.md`](docs/ui-philosophy.md).
+
+<img src="docs/images/app-advanced.png"
+     alt="The same screen with Advanced open" width="640">
 
 Two options in **Advanced** need a word. **Copy proxies before the originals** is
 on by default; it changes only what moves first, never what is copied or how the
@@ -503,7 +510,9 @@ and friends) or by a root full of camera originals, since a Blackmagic card
 writes clips straight to the root and a reader in a dock reports as a fixed
 disk.
 
-Along the bottom is the **queue**. Jobs run one at a time — offloads are I/O
+Along the bottom is the **queue**: a one-line strip with the running job's
+name, stage, meter and throughput, and a *Details* toggle for the full table
+and transport controls. Jobs run one at a time — offloads are I/O
 bound, and running two at once against the same bus makes both slower and the
 progress readout meaningless. Each row shows live throughput and ETA, and the
 transport controls pause, resume, cancel, reprioritise, and open the reports

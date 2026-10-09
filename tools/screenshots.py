@@ -148,13 +148,13 @@ def main(argv: list[str] | None = None) -> int:
     seed_config()
 
     # The panel scans real volumes on a worker thread; give it ours instead.
-    drives.list_volumes = lambda: list(VOLUMES)
+    drives.scan_batches = lambda: iter([(list(VOLUMES), True)])
 
     app = QApplication([])
     theme.apply(app)
 
     window = MainWindow()
-    window.resize(1280, 900)
+    window.resize(1280, 800)
     window.show()
     settle(app)
 
