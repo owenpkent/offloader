@@ -26,7 +26,7 @@ from ..naming import TOKENS
 from ..presets import PRESET_COLORS, Preset
 from ..reports import WRITERS
 from . import theme
-from .widgets import DestinationList, button, column, label, row
+from .widgets import DestinationList, button, column, label, row, section
 
 VERIFICATION_LABELS = {
     VerificationMode.NONE: "None — copy only",
@@ -109,9 +109,9 @@ class PresetEditor(QDialog):
 
         self._destinations = DestinationList()
         self._destinations.set_paths(self._source.destinations)
-        add = button("Add…", flat=True)
+        add = button("Add…", ghost=True)
         add.clicked.connect(self._destinations.browse_and_add)
-        remove = button("Remove", flat=True)
+        remove = button("Remove", ghost=True)
         remove.clicked.connect(self._destinations.remove_selected)
 
         self._algorithm = QComboBox()
@@ -153,8 +153,7 @@ class PresetEditor(QDialog):
 
         self._naming = QLineEdit(self._source.naming_template)
         self._naming.setPlaceholderText("{card}")
-        tokens = label("  ".join(sorted(TOKENS)), "muted")
-        tokens.setStyleSheet("font-size: 11px;")
+        tokens = label("  ".join(sorted(TOKENS)), "readout")
         tokens.setWordWrap(True)
         tokens.setToolTip("\n".join(f"{k}  {v}" for k, v in sorted(TOKENS.items())))
 
@@ -185,37 +184,37 @@ class PresetEditor(QDialog):
 
         self._logo = QLineEdit(str(self._source.logo) if self._source.logo else "")
         self._logo.setPlaceholderText("Optional image for the PDF header")
-        browse_logo = button("Browse…", flat=True)
+        browse_logo = button("Browse…", ghost=True)
         browse_logo.clicked.connect(self._choose_logo)
 
         self._footer = QLineEdit(self._source.footer or "")
         self._footer.setPlaceholderText("Offloader Version 0.1.0")
 
         identity = _form()
-        identity.addRow("Name", self._name)
-        identity.addRow("Colour", self._color)
-        identity.addRow("Destinations", self._destinations)
+        identity.addRow(section("Name"), self._name)
+        identity.addRow(section("Colour"), self._color)
+        identity.addRow(section("Destinations"), self._destinations)
         identity.addRow("", row(add, remove, None))
 
         # Profile leads: it decides whether there is any media work to do at
         # all, which is what every control under it is then qualified by.
         copying = _form()
-        copying.addRow("Profile", self._profile)
-        copying.addRow("Checksum", self._algorithm)
-        copying.addRow("Verification", self._verification)
-        copying.addRow("Exclude", self._excludes)
-        copying.addRow("Options",
+        copying.addRow(section("Profile"), self._profile)
+        copying.addRow(section("Checksum"), self._algorithm)
+        copying.addRow(section("Verification"), self._verification)
+        copying.addRow(section("Exclude"), self._excludes)
+        copying.addRow(section("Options"),
                        column(self._preserve, self._skip,
                               self._proxies_first, self._replace,
                               self._paranoid))
 
         paperwork = _form()
-        paperwork.addRow("Reports", row(*report_row))
-        paperwork.addRow("Thumbnails", self._thumbnails)
-        paperwork.addRow("Job name template", self._naming)
+        paperwork.addRow(section("Reports"), row(*report_row))
+        paperwork.addRow(section("Thumbnails"), self._thumbnails)
+        paperwork.addRow(section("Job name template"), self._naming)
         paperwork.addRow("", tokens)
-        paperwork.addRow("PDF logo", row(self._logo, browse_logo))
-        paperwork.addRow("PDF footer", self._footer)
+        paperwork.addRow(section("PDF logo"), row(self._logo, browse_logo))
+        paperwork.addRow(section("PDF footer"), self._footer)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
