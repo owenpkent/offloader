@@ -7,9 +7,9 @@ Screenshots go stale the moment the interface moves, so they are generated
 rather than captured by hand. What the app would otherwise read off the machine
 running this is replaced:
 
-- **The config directory is a throwaway.** Real presets, settings and offload
-  history are neither read nor written, and the presets in the pictures are
-  seeded into the sandbox from `PRESETS` below.
+- **The config directory is a throwaway.** Real settings and offload history
+  are neither read nor written, and the options in the pictures are seeded into
+  the sandbox from `OPTIONS` below.
 - **The drive panel is fed invented volumes.** Whatever is actually mounted
   would otherwise put its label and free space into a public README.
 
@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_OUT = REPO / "docs" / "images"
 
 # This has to happen before the app reads any of it. `config_dir()` checks the
-# environment on each call, but the preset store is built inside
+# environment on each call, but the settings are read inside
 # `MainWindow.__init__`, so the sandbox must be in place before the import
 # below, hence the deliberate E402s.
 _sandbox = Path(tempfile.mkdtemp(prefix="offloader-shots-"))
@@ -45,7 +45,6 @@ from PySide6.QtWidgets import QApplication, QSplitter  # noqa: E402
 from offloader.config import config_dir  # noqa: E402
 from offloader.gui import drives, theme  # noqa: E402
 from offloader.gui.main_window import MainWindow  # noqa: E402
-from offloader.gui.preset_editor import PresetEditor  # noqa: E402
 from offloader.gui.worker import JobState, QueueItem  # noqa: E402
 from offloader.models import VerificationMode  # noqa: E402
 from offloader.presets import PRESET_COLORS, Preset  # noqa: E402
@@ -53,6 +52,15 @@ from offloader.volumes import Volume  # noqa: E402
 
 GB = 1024 ** 3
 
+#: The Advanced settings the picture shows, seeded as the remembered ones.
+OPTIONS = {
+    "algorithm": "xxh3-64",
+    "verification": VerificationMode.FULL.value,
+    "reports": ["pdf", "csv", "ascmhl"],
+    "advanced_open": False,
+}
+
+#: Queue rows need an options bundle to describe themselves with.
 PRESETS = [
     Preset(name="Dailies, single copy",
            destinations=[Path(r"D:\Dailies")],
@@ -90,8 +98,8 @@ VOLUMES = [
 
 
 def seed_config() -> None:
-    (config_dir() / "presets.json").write_text(
-        json.dumps([p.to_dict() for p in PRESETS], indent=2), encoding="utf-8")
+    (config_dir() / "settings.json").write_text(
+        json.dumps({"job": OPTIONS}, indent=2), encoding="utf-8")
 
 
 def fill_queue(window: MainWindow) -> None:
@@ -160,23 +168,17 @@ def main(argv: list[str] | None = None) -> int:
     fill_queue(window)
     settle(app)
 
-    window._set_mode(0)
-    settle(app)
-    shoot(window, out, "app-preset-mode.png")
-
-    window._set_mode(1)
     # A named folder rather than the bare drive root: the drop zone shows the
     # name above the full path, and for a root both lines read "E:\".
-    window.simple.set_source(Path(r"E:\A001_PYXIS"))
-    window.simple.destinations.set_paths([Path(r"D:\Archive\2026"),
-                                          Path(r"N:\cold\2026")])
+    window.job.set_source(Path(r"E:\A001_PYXIS"))
+    window.job.destinations.set_paths([Path(r"D:\Archive\2026"),
+                                       Path(r"N:\cold\2026")])
     settle(app)
-    shoot(window, out, "app-simple-mode.png")
+    shoot(window, out, "app-main.png")
 
-    editor = PresetEditor(PRESETS[2])
-    editor.show()
+    window.job.set_advanced_open(True)
     settle(app)
-    shoot(editor, out, "app-preset-editor.png")
+    shoot(window, out, "app-advanced.png")
 
     return 0
 

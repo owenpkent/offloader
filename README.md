@@ -338,8 +338,9 @@ transfer.
 offloader offload --source E:\ --dest D:\video\A001 --originals-first
 ```
 
-`--originals-first` restores plain tree order, and both GUI modes have a
-checkbox. Presets saved before the option existed inherit the new default.
+`--originals-first` restores plain tree order, and the desktop app's Advanced
+section has a checkbox. Presets saved before the option existed inherit the new
+default.
 A card with no proxy directory is unaffected.
 
 A proxy is a proxy container (MP4, MOV, M4V or MXF) in a proxy directory
@@ -482,28 +483,17 @@ read of the source compared with `--verify full`. See [`docs/performance.md`](do
 offloader-gui          # or: offloader gui
 ```
 
-![Preset mode: the drive panel, saved presets and the job queue](docs/images/app-preset-mode.png)
+One screen: drop a card or folder on **Source**, add one or more
+**Destinations** (or press *Dest* on a drive), and press **Start offload**.
+The checksum, verification depth, reports, profile and the rest sit behind an
+**Advanced** disclosure and are remembered between runs, so the common case is
+three things and a button. A one-line readout beside the disclosure shows what
+the next job will do even when it is collapsed.
 
-Two modes, switched from the header:
-
-- **Preset mode** — saved workflows, each with its own destinations, checksum,
-  verification depth, reports and colour. Drop a card straight onto a preset row
-  to queue it, or pick both and press **Add to queue**. Sort by name, colour or
-  how often a preset gets used.
-- **Simple mode** — source, destinations and options on one screen, for a
-  one-off where building a preset would be more work than the job.
-
-![Simple mode: source, destinations and options on one screen](docs/images/app-simple-mode.png)
-
-A preset is edited in three blocks, what it is, how it copies, what paperwork
-it leaves:
-
-<img src="docs/images/app-preset-editor.png"
-     alt="The preset editor, grouped into Preset, Copying and Reports" width="430">
-
-Both carry a **Copy proxies before the originals** checkbox, on by default. It
-changes only what moves first, never what is copied or how the report reads:
-see [Proxies first](#proxies-first).
+Two options in **Advanced** need a word. **Copy proxies before the originals** is
+on by default; it changes only what moves first, never what is copied or how the
+report reads (see [Proxies first](#proxies-first)). **Read each source file
+twice and compare** is off by default and costs a second pass over the card.
 
 Down the left is the **drive panel**: every mounted volume with a capacity bar
 (amber past 80 %, red past 95 %) and one-click *Source* / *Destination* buttons.
@@ -530,7 +520,7 @@ Two guards run before anything is queued:
 - **Space and containment checks.** A destination inside the source is refused
   outright; one without room prompts before queueing.
 
-Presets, history and settings live in `%APPDATA%\Offloader` (or
+History and settings live in `%APPDATA%\Offloader` (or
 `~/.config/offloader`). A corrupt config file is treated as an empty one — it
 must never stand between someone and their card.
 
