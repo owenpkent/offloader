@@ -75,9 +75,9 @@ class PdfReport:
         # not just a job name that may be as generic as "Offload".
         destination = (str(job.destination_roots[0])
                        if job.destination_roots else "")
-        route = f" — {job.source_root} → {destination}" if destination else ""
+        route = f", {job.source_root} → {destination}" if destination else ""
         self.canvas.setTitle(
-            f"{job.name} Job Report{route} — {job.started:%Y-%m-%d}")
+            f"{job.name} Job Report{route}, {job.started:%Y-%m-%d}")
         self.canvas.setAuthor(PRODUCT_NAME)
         self.canvas.setSubject("Verified offload report")
 
