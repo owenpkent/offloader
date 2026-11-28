@@ -28,7 +28,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import longpath
-from .ascmhl import ASCMHL_DIRNAME
+from .ascmhl import ASCMHL_DIRNAME, parse_manifest
 from .ascmhl import NAMESPACE as ASCMHL_NAMESPACE
 from .ascmhl import directory_hashes as ascmhl_directory_hashes
 from .hashers import ALGORITHMS, get_algorithm, hash_file
@@ -257,7 +257,7 @@ def _entries(manifest: Path) -> Iterator[tuple[Path, str | None, str | None, int
     (`<hash><path>`, namespaced, and living in an `ascmhl/` folder so its paths
     are relative to the folder above).
     """
-    root = ET.parse(manifest).getroot()
+    root = parse_manifest(manifest)
     if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist":
         yield from _ascmhl_entries(manifest, root)
         return
@@ -461,7 +461,7 @@ def _ascmhl_root(manifest: Path) -> ET.Element | None:
     Classic MHL 1.1 has no concept of a directory hash, so there is nothing to
     re-check and nothing to read.
     """
-    root = ET.parse(manifest).getroot()
+    root = parse_manifest(manifest)
     return root if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist" else None
 
 
@@ -667,7 +667,7 @@ def _recorded_at(manifest: Path) -> _dt.datetime | None:
     later.
     """
     try:
-        root = ET.parse(manifest).getroot()
+        root = parse_manifest(manifest)
     except (OSError, ET.ParseError):
         return None
     prefix = (f"{{{ASCMHL_NAMESPACE}}}"

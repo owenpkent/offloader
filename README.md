@@ -622,12 +622,12 @@ what makes the report layer testable without moving bytes.
 ```sh
 pip install -e ".[dev]"
 pytest                      # run the full suite
-pytest --fuzz               # same suite, 3000 examples per property (~3 min)
+pytest --fuzz               # same suite, 3000 examples per property (~5 min)
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-918 tests at 84% line coverage. They cover formatting against the reference's
+937 tests at 87% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
@@ -646,7 +646,7 @@ real camera file when one is present.
 
 ### Property-based testing
 
-Three modules use [Hypothesis][hyp] to assert invariants over generated input
+Four modules use [Hypothesis][hyp] to assert invariants over generated input
 rather than over a handful of fixtures, each aimed at a different layer:
 
 - **`tests/test_fuzz.py`: what a filename can contain.** Names come off camera
@@ -657,6 +657,15 @@ rather than over a handful of fixtures, each aimed at a different layer:
   atom headers lie, a tree that maps two sources onto one destination, a
   directory junction pointing at its own parent, a retry policy someone
   hand-edited into a preset.
+- **`tests/test_fuzz_parsers.py`: what someone else wrote.** The iXML a
+  recorder put in a WAV, the ASC MHL a previous offload left behind, the
+  manifest `verify` is asked to vouch for, the `file:` URLs in a timeline.
+  Manifests are written by the test, not by `reports/`, and `verify` is
+  checked against hashes taken by the test: a report that passed must be
+  backed by a hash taken now, and a flipped byte, a deleted file, a dropped
+  digest or a hash marked failed must never pass. Every target also runs under
+  the shared oracle in `tests/fuzz_oracle.py`: only documented exceptions, a
+  time and memory ceiling per input, and no NaN or infinity in the result.
 - **`tests/test_edge_cases.py`: the layers between the bytes and the
   paperwork.** What ffprobe hands back, what a number formats to, what a digest
   compares equal to, what a name renders to.

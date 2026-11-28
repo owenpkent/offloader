@@ -41,6 +41,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from fuzz_oracle import scaled
 from offloader import ascmhl, braw, engine, naming, retry
 from offloader.engine import OffloadOptions
 from offloader.hashers import hash_file
@@ -298,7 +299,7 @@ def test_destination_paths_are_injective_when_structure_is_preserved(tmp_path):
     assert landed == [1000, 2000]
 
 
-@settings(max_examples=30, deadline=None,
+@settings(max_examples=scaled(30), deadline=None,
           suppress_health_check=[HealthCheck.function_scoped_fixture,
                                  HealthCheck.too_slow])
 @given(folders=st.lists(st.text(alphabet="ABCDEFG", min_size=1, max_size=3),

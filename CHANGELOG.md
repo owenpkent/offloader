@@ -8,6 +8,21 @@ project uses [semantic versioning][semver].
 
 ## [Unreleased]
 
+### Fixed
+
+Found by `tests/test_fuzz_parsers.py`, which fuzzes the documents offloader
+reads back. Each fix has the reproduction that found it.
+
+- **One damaged byte in a previous ASC MHL manifest cost the next one.** An
+  XML declaration reading `encoding="TF-8"` raised `LookupError`, and a
+  multi-byte encoding a `ValueError`, where the reader expected only a parse
+  error. The ASC MHL report then failed (recorded, not silent) instead of
+  starting a new generation. `verify` now reports such a manifest as one that
+  will not parse.
+- **An iXML frame rate of `inf` reached the sound report.** `float()` accepts
+  `inf`, and a huge ratio overflows to it. Non-finite rates are now ignored,
+  like a zero or negative one.
+
 ### Changed
 
 - **Full verification is the default.** The read-back is the only mode that

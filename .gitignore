@@ -11,6 +11,7 @@ dist/
 .venv-build/
 venv/
 .pytest_cache/
+.hypothesis/
 .coverage
 htmlcov/
 *.log

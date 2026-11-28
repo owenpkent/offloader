@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 
 ```sh
 pytest                      # run the full suite
-pytest --fuzz               # property tests at 3000 examples each, about 3 min
+pytest --fuzz               # property tests at 3000 examples each, about 5 min
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```

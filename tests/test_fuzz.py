@@ -23,6 +23,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from fuzz_oracle import scaled
 from offloader import naming, util
 from offloader.hashers import ALGORITHMS, hash_file, new_hasher
 from offloader.models import (
@@ -238,7 +239,7 @@ def test_hash_file_matches_in_memory(payload: bytes, key: str, tmp_path_factory)
 # --------------------------------------------------------------------- PDF
 
 
-@settings(max_examples=40, deadline=None)
+@settings(max_examples=scaled(40), deadline=None)
 @given(names=st.lists(hostile_text, min_size=1, max_size=6), size=byte_sizes)
 def test_pdf_survives_hostile_filenames(names: list[str], size: int, tmp_path_factory):
     """No input may push text off the page or crash the writer."""
@@ -255,7 +256,7 @@ def test_pdf_survives_hostile_filenames(names: list[str], size: int, tmp_path_fa
                 assert span["bbox"][3] <= layout.PAGE_HEIGHT + 1.0
 
 
-@settings(max_examples=25, deadline=None)
+@settings(max_examples=scaled(25), deadline=None)
 @given(depth=st.integers(min_value=1, max_value=6),
        segment=st.integers(min_value=1, max_value=400))
 def test_pdf_long_paths_stay_on_the_page(depth: int, segment: int,
@@ -274,7 +275,7 @@ def test_pdf_long_paths_stay_on_the_page(depth: int, segment: int,
                 assert span["bbox"][2] <= layout.PAGE_WIDTH + 1.0
 
 
-@settings(max_examples=20, deadline=None)
+@settings(max_examples=scaled(20), deadline=None)
 @given(file_count=st.integers(min_value=0, max_value=30),
        destinations=st.integers(min_value=1, max_value=4))
 def test_pdf_page_count_grows_with_content(file_count: int, destinations: int,
@@ -290,7 +291,7 @@ def test_pdf_page_count_grows_with_content(file_count: int, destinations: int,
             assert f"Page {number}" in page.get_text()
 
 
-@settings(max_examples=20, deadline=None)
+@settings(max_examples=scaled(20), deadline=None)
 @given(width=st.integers(min_value=0, max_value=8000),
        height=st.integers(min_value=0, max_value=8000),
        fps=st.floats(min_value=0.01, max_value=1000, allow_nan=False,
@@ -311,7 +312,7 @@ def test_pdf_handles_extreme_media_metadata(width: int, height: int, fps: float,
 # --------------------------------------------------------------------- CSV / MHL / HTML
 
 
-@settings(max_examples=40, deadline=None)
+@settings(max_examples=scaled(40), deadline=None)
 @given(names=st.lists(hostile_text, min_size=1, max_size=5))
 def test_csv_keeps_its_column_count(names: list[str], tmp_path_factory):
     """A filename containing commas, quotes or newlines must not shift columns."""
@@ -326,7 +327,7 @@ def test_csv_keeps_its_column_count(names: list[str], tmp_path_factory):
         assert len(row) == len(header)
 
 
-@settings(max_examples=40, deadline=None)
+@settings(max_examples=scaled(40), deadline=None)
 @given(names=st.lists(hostile_text, min_size=1, max_size=5))
 def test_mhl_is_always_well_formed_xml(names: list[str], tmp_path_factory):
     out = tmp_path_factory.mktemp("mhl") / "JobReport.mhl"
@@ -367,7 +368,7 @@ INJECTION_PAYLOADS = [
 injecting_text = st.one_of(hostile_text, st.sampled_from(INJECTION_PAYLOADS))
 
 
-@settings(max_examples=40, deadline=None)
+@settings(max_examples=scaled(40), deadline=None)
 @given(names=st.lists(injecting_text, min_size=1, max_size=5))
 def test_html_input_can_never_become_markup(names: list[str], tmp_path_factory):
     """The real anti-injection property: whatever the filenames contain, the

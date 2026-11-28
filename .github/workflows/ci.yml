@@ -104,10 +104,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
       - name: Run the property tests at soak depth
-        # All three property modules: test_fuzz.py fuzzes what a filename can
-        # contain, test_fuzz_edges.py what a card can contain, and
-        # test_edge_cases.py the layers between the bytes and the paperwork.
-        run: pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_edge_cases.py --fuzz -q
+        # All four property modules: test_fuzz.py fuzzes what a filename can
+        # contain, test_fuzz_edges.py what a card can contain,
+        # test_fuzz_parsers.py the documents read back (iXML, ASC MHL, the
+        # manifest verify vouches for, timeline URLs), and test_edge_cases.py
+        # the layers between the bytes and the paperwork.
+        run: pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_fuzz_parsers.py tests/test_edge_cases.py --fuzz -q
 
   build:
     name: build the distribution

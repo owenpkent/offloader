@@ -23,6 +23,7 @@ costs a file its slate, never the offload.
 
 from __future__ import annotations
 
+import math
 import struct
 from pathlib import Path
 from typing import BinaryIO
@@ -158,7 +159,9 @@ def _ratio(value: str | None) -> float | None:
             rate = float(text)
     except (TypeError, ValueError):
         return None
-    return rate if rate > 0 else None
+    # `float` accepts "inf" and "nan", and a huge ratio overflows to inf: none
+    # is a frame rate, and inf reaches `round()` in `timecode_of` as an error.
+    return rate if math.isfinite(rate) and rate > 0 else None
 
 
 def _int(value: str | None) -> int | None:
