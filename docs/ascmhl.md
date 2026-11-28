@@ -57,32 +57,38 @@ answers separate two different failures:
 
 | content | structure | verdict | what happened |
 | --- | --- | --- | --- |
-| matches | matches | `ok` | — |
+| matches | matches | `ok` | n/a |
 | matches | differs | `RENAMED` | every byte is intact; a name changed or a file moved |
 | differs | differs | `CHANGED` | the bytes under this directory are not what was recorded |
 
-This is the only check that can see a rename. Every file involved still hashes
-correctly, so no file hash — and no amount of re-reading — will ever object.
+Directory hashes and the root hash are recomputed over exactly the files the
+manifest lists, the way the writer computed them, and nothing else is hashed.
+A destination root shared with other jobs (a second card offloaded into the
+same folder, an archive drive) therefore verifies on its own manifest, and
+costs a directory walk rather than a re-read of everything on it. Files on disk
+that the manifest does not list are reported by path as "not in manifest". That
+is information, not a failure. Files matching a recorded `ignore` pattern, and
+the junk the engine never copies (`.DS_Store`, `._*`, `Thumbs.db`,
+`desktop.ini` and the like), are left out of that list.
 
-Recomputing means hashing the files the manifest does *not* list, since a
-renamed file is unlisted under its new name and its hash is what proves the
-rename is all that happened. Files matching a recorded `ignore` pattern are left
-out, exactly as the writer left them out.
+A rename is caught as a missing listed file: the old name fails and the
+directories above it differ. The new name appears in the unlisted list beside
+it. Because unlisted files are not hashed, the verifier does not claim to have
+proved that the bytes are the same under the new name.
 
-That is why the writer records where the job's own paperwork went. The PDF, CSV
-and thumbnails are written into the destination *after* the manifest, so they
-are on disk when a verifier recomputes but were never in what it recomputes
-against — and folding them in reports the tool's own output as a change to the
-tree. The manifest carries the report directory as an `ignore` pattern for the
-same reason it carries `ascmhl`: neither is managed data. A path rather than an
-assumed name, because `--report-dir` moves it. A history written before this was
-recorded is read with the conventional `*_Reports` allowed for, which is a name
-and not a fact — a current manifest states its own layout.
+The writer records where the job's own paperwork went. The PDF, CSV and
+thumbnails are written into the destination *after* the manifest, so they are
+on disk when a verifier runs. The manifest carries the report directory as an
+`ignore` pattern for the same reason it carries `ascmhl`: neither is managed
+data. A path rather than an assumed name, because `--report-dir` moves it.
+Patterns are globs, so the writer escapes `*`, `?` and `[` in the recorded path
+(a job called `Shoot [Day 1]` records `Shoot [[]Day 1]_Reports`), and the reader
+matches an entry that equals the path or one of its components literally before
+trying it as a glob, so manifests written before the escaping still work.
 
 A directory whose mismatch is already accounted for by a file that failed on its
 own hash says so, rather than reporting a fresh problem for every directory
-between that file and the root. A directory that gained an unexpected file is
-never counted as accounted for — no file verdict can report an arrival.
+between that file and the root.
 
 ## C4
 
@@ -138,7 +144,7 @@ the evidence the format exists to carry.
 ## Limits
 
 - **A renamed directory is reported as two facts, not one.** The old name reads
-  as `MISSING` and its parent as `RENAMED`; nothing states that the one became
+  as `MISSING` and its parent as `CHANGED`; nothing states that the one became
   the other. `previousPath` is what the format has for that, and it is not
   written.
 - **No nested histories.** The spec allows an `ascmhl` folder further down the

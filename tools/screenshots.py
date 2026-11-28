@@ -15,7 +15,7 @@ running this is replaced:
 
 Everything else is the real thing: the status bar reports on the ffmpeg that is
 genuinely on `PATH`, and the throughput and ETA are computed by the app from
-the queue state set up here. Nothing is copied — the queue items are built
+the queue state set up here. Nothing is copied, the queue items are built
 directly rather than enqueued, so no job ever runs.
 """
 
@@ -34,7 +34,7 @@ DEFAULT_OUT = REPO / "docs" / "images"
 # This has to happen before the app reads any of it. `config_dir()` checks the
 # environment on each call, but the preset store is built inside
 # `MainWindow.__init__`, so the sandbox must be in place before the import
-# below — hence the deliberate E402s.
+# below, hence the deliberate E402s.
 _sandbox = Path(tempfile.mkdtemp(prefix="offloader-shots-"))
 os.environ["APPDATA"] = str(_sandbox)
 os.environ["XDG_CONFIG_HOME"] = str(_sandbox)
@@ -54,24 +54,24 @@ from offloader.volumes import Volume  # noqa: E402
 GB = 1024 ** 3
 
 PRESETS = [
-    Preset(name="Dailies — single copy",
+    Preset(name="Dailies, single copy",
            destinations=[Path(r"D:\Dailies")],
            algorithm="xxh3-64", verification=VerificationMode.SOURCE_ONLY,
            reports=["pdf"], color=PRESET_COLORS[0],
            naming_template="{card}", use_count=34),
-    Preset(name="Archive — two copies, full verify",
+    Preset(name="Archive, two copies, full verify",
            destinations=[Path(r"D:\Archive\2026"), Path(r"N:\cold\2026")],
            algorithm="xxh3-64", verification=VerificationMode.FULL,
            reports=["pdf", "csv", "ascmhl"], color=PRESET_COLORS[1],
            naming_template="{card}_{date}", use_count=12),
-    Preset(name="Irreplaceable — read twice",
+    Preset(name="Irreplaceable, read twice",
            destinations=[Path(r"D:\Masters"), Path(r"N:\cold\masters")],
            algorithm="sha256", verification=VerificationMode.FULL,
            reports=["pdf", "ascmhl", "html"], color=PRESET_COLORS[2],
            naming_template="{card}_{date}", paranoid=True, use_count=3),
 ]
 
-#: Two cards and three fixed disks — enough for the panel to show the `CARD`
+#: Two cards and three fixed disks, enough for the panel to show the `CARD`
 #: badge, the sort that puts cards first, and an amber bar past 80 %.
 VOLUMES = [
     Volume(root=Path("E:\\"), label="A001 (PYXIS)", filesystem="exFAT",

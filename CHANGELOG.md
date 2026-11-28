@@ -17,16 +17,34 @@ project uses [semantic versioning][semver].
   flag or one dropdown away for the run that is racing a deadline. The cost
   is one extra read of each copy at the destination's own read speed.
 - **Jobs offloaded from a card's root are named after the volume label.** A
-  root has no folder name, so the job — and every report named after it —
+  root has no folder name, so the job, and every report named after it,
   was called "Offload". It is now called what the operator calls the card:
   the label, e.g. "A003". Applies to the engine, the queue's naming
   templates (`{card}`), and Simple mode's placeholder.
 - **The PDF's document title carries the route and the date.** A stack of
   reports in a file manager all read "Offload Job Report"; the title is now
-  "A003 Job Report — E:\ → D:\skate video — 2026-08-09".
+  "A003 Job Report, E:\ → D:\skate video, 2026-08-09".
 
 ### Fixed
 
+- **`offloader report` and `engine.rescan` now read the destination back.**
+  They used to mark every present file Verified without hashing it. They now
+  hash the destination bytes and mark a copy Verified only on a match, record a
+  destination file that is gone as failed ("missing at destination"), and label
+  the job's verification Full only when every present destination was hashed.
+  `offloader report` exits 1 if any file failed.
+- **A copy that did not arrive can no longer verify from its manifest.** A
+  failed or cancelled copy is still listed, so the manifest never reads as
+  complete, but with the source checksum rather than the destination's own,
+  and ASC MHL labels it `failed` instead of `original`. A later
+  `offloader verify` of that destination fails.
+- **Pause and cancel stay responsive during retry waits.** The back-off between
+  attempts no longer sleeps through a pause or cancel request.
+- **`offloader verify` handles unlisted files, junk and glob characters.** Files
+  the manifest does not list are reported as unlisted (informational, not a
+  failure) and are not hashed. OS junk files (`.DS_Store`, `._*`, `Thumbs.db`)
+  are ignored, and a job name containing `*`, `?` or `[` is recorded as an
+  escaped ignore pattern rather than matching unrelated files.
 - **A cancel during a second destination's reread left the file reading as
   Verified.** Only the destinations already promoted were recorded, and a
   file's status is its weakest recorded copy, so the copy that was never made
@@ -67,20 +85,20 @@ project uses [semantic versioning][semver].
 - **The queue's throughput and ETA measure the last five seconds, not the life
   of the job.** The old figure was `bytes / total elapsed`, which folds the
   pre-copy card scan and every between-file probe stall into the number
-  forever — a real offload read 3.5 MB/s while clips were demonstrably flying
+  forever, a real offload read 3.5 MB/s while clips were demonstrably flying
   past, and the ETA was wrong in the same direction. The rate now comes from a
   trailing window, decays visibly during a stall instead of freezing, and
   survives the copy→verify counter reset.
 
 - **The drive panel no longer waits on the slowest network share.** Volume
-  probes run concurrently instead of serially — the refresh costs the slowest
-  probe, not the sum — and local drives are delivered before network shares,
+  probes run concurrently instead of serially, the refresh costs the slowest
+  probe, not the sum, and local drives are delivered before network shares,
   so the card reader next to the machine never queues behind an SMB
   round-trip. While the shares are still answering, the rows from the last
   scan stay up rather than flickering out, and the Refresh button says
   "Scanning…" instead of looking like a button that does nothing.
 - **A running job is visible as one.** The queue panel now carries a summary
-  line — stage, current file, percent, live rate and ETA — instead of leaving
+  line, stage, current file, percent, live rate and ETA, instead of leaving
   the evidence in a thin strip of 30 px rows. The progress bar gained a
   percent label and colours that survive the row being selected (the running
   row is auto-selected, and an accent bar on the accent selection was
@@ -118,7 +136,7 @@ project uses [semantic versioning][semver].
 - **`--paranoid` reads every source file twice and compares.** The gap it
   closes: a read that returns wrong bytes *without raising*. The checksum is
   computed from whatever came back, so the destination faithfully matches a
-  corrupted source and verifies clean at every level — file hashes, directory
+  corrupted source and verifies clean at every level, file hashes, directory
   hashes, the lot. Nothing but reading twice can see it. A disagreement is
   retried rather than adjudicated, because there is no basis for deciding which
   read was the true one; a source that will not read the same twice fails the
@@ -143,14 +161,14 @@ project uses [semantic versioning][semver].
   Content matching while structure does not is reported as `RENAMED`, which is a
   much stronger statement than the "not in manifest" line it used to produce.
 
-  Verifying this way means hashing files the manifest does not list — that is
-  what proves a rename is only a rename — while honouring the manifest's own
-  `ignore` patterns. Directory hashes that a failed file already accounts for
+  Directory hashes are recomputed over the files the manifest lists, honouring
+  its own `ignore` patterns; files it does not list are never hashed. Directory
+  hashes that a failed file already accounts for
   say so rather than repeating themselves up to the root.
 
   A manifest now records where the job's reports went, alongside `ascmhl`. They
   are written into the destination after it, so they are on disk when a verifier
-  recomputes but were never in what it recomputes against — without the pattern,
+  recomputes but were never in what it recomputes against, without the pattern,
   a card that had just been copied reported its own `JobReport.pdf` as a change
   to the tree. The path is recorded rather than the conventional name, since
   `--report-dir` moves it; histories written before it was recorded are read with
@@ -172,12 +190,12 @@ project uses [semantic versioning][semver].
   hashed once it has been delivered whole, so a failed read has produced no
   state to unwind. The source is reopened and sought back to the failed offset,
   since a reader that dropped off the bus needs its handle re-established.
-  Writes still restart the whole file — a write that fails part-way leaves the
+  Writes still restart the whole file, a write that fails part-way leaves the
   destination at a length the copy loop does not know. Once a chunk has had
   every attempt the policy allows, the whole-file retry no longer repeats them
   against the same fault.
 - **A verify report that failed only on its directory hashes says so first.**
-  It used to open with the file tally — `3 checked: 3 ok` — on a report that did
+  It used to open with the file tally, `3 checked: 3 ok`, on a report that did
   not pass, which reads as a pass to anyone scanning. That combination is now
   stated as what it is: the bytes are intact and the tree is not. Reports with
   file failures are unchanged; they already led with them.
