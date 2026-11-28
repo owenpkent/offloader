@@ -15,6 +15,7 @@ the root hash, and the C4 in the chain file all reproduce byte for byte.
 from __future__ import annotations
 
 import datetime as _dt
+import glob
 import platform
 import re
 from dataclasses import dataclass, field
@@ -154,7 +155,7 @@ def directory_hashes(entries: list[tuple[Path, str]],
     recorded. Only directories holding at least one file appear, which is
     exactly the set the writer emits a `directoryhash` for.
 
-    Pass only hashes that stand as evidence — excluding a failed one is the
+    Pass only hashes that stand as evidence, excluding a failed one is the
     caller's job here, the writer having already done it through the `action`
     it recorded.
     """
@@ -184,7 +185,7 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
     Two entries rather than one because they can differ: `--report-dir` moves
     the PDF and CSV, while thumbnails always land in `<name>_Reports`. A report
     directory outside this copy needs no pattern, and one that *is* the copy
-    cannot have one — ignoring `.` would ignore everything.
+    cannot have one, ignoring `.` would ignore everything.
     """
     root = Path(root)
     patterns = [ASCMHL_DIRNAME]
@@ -195,7 +196,12 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
             relative = Path(candidate).resolve().relative_to(root.resolve()).as_posix()
         except (ValueError, OSError):
             continue
-        if relative not in (".", "") and relative not in patterns:
+        if relative in (".", ""):
+            continue
+        # Entries are glob patterns, and a folder called `Day [1]` would read
+        # as a character class; escape so the name matches itself.
+        relative = glob.escape(relative)
+        if relative not in patterns:
             patterns.append(relative)
     return patterns
 
@@ -311,7 +317,17 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
         if destination_index >= len(entry.destinations):
             continue
         destination = entry.destinations[destination_index]
-        digest = destination.checksum or entry.checksum
+        # A copy that did not arrive (failed or cancelled) is still recorded,
+        # labelled `failed` so verify will not take it as a reference: leaving
+        # it out would make this history read as complete. It carries the
+        # source digest, never the destination's own, which for a failed
+        # verification is the hash of the bad bytes.
+        did_not_arrive = destination.status in (FileStatus.FAILED,
+                                                FileStatus.CANCELLED)
+        if did_not_arrive:
+            digest = entry.checksum
+        else:
+            digest = destination.checksum or entry.checksum
         if not digest:
             continue
         try:
@@ -320,7 +336,7 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
             continue
 
         key = relative.as_posix()
-        if destination.status is FileStatus.FAILED:
+        if did_not_arrive:
             action = ACTION_FAILED
         elif key in previous:
             action = (ACTION_VERIFIED if previous[key].get(tag) == digest

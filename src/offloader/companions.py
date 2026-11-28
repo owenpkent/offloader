@@ -37,7 +37,7 @@ PROXY_SUFFIXES = (".mp4", ".mov", ".m4v", ".mxf")
 #: by stem. Deliberately short: a file wrongly called a companion is reported as
 #: belonging to something it does not.
 COMPANION_SUFFIXES = {
-    ".sidecar",   # Blackmagic RAW — colour metadata, written when a grade is set
+    ".sidecar",   # Blackmagic RAW, colour metadata, written when a grade is set
     ".rmd",       # RED metadata
     ".xmp",       # Adobe sidecar metadata
 }
@@ -103,7 +103,7 @@ def in_proxy_directory(path: Path) -> bool:
 
     The folder name alone is not enough. A card that files its originals under
     a directory called `Proxy` would otherwise have every one of them treated
-    as a companion and reported as belonging to some other clip — the same
+    as a companion and reported as belonging to some other clip, the same
     guess `group` deliberately refuses to make about an ambiguous stem.
     `find_proxy` only ever looks for these suffixes, so requiring them here
     keeps the two halves of the rule agreeing.
@@ -120,8 +120,8 @@ def group(paths: Iterable[Path]) -> dict[Path, Path]:
     camera filed in its own directory. Both are matched by stem, which is the
     only relationship cameras actually record.
 
-    An ambiguous stem — two clips of the same name in different folders, one
-    sidecar — is left unlinked rather than guessed at. Claiming a `.sidecar`
+    An ambiguous stem, two clips of the same name in different folders, one
+    sidecar, is left unlinked rather than guessed at. Claiming a `.sidecar`
     belongs to the wrong take would be worse than saying nothing, because the
     whole point of the link is that someone trusts it.
     """
