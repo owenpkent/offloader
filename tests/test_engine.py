@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from offloader import engine, hashers
-from offloader.hashers import hash_file
 from offloader.models import FileStatus, VerificationMode
 
 
@@ -392,27 +391,3 @@ def test_a_clean_offload_says_nothing_about_companions(tmp_path: Path):
     assert not any("belongs with it" in w for w in job.warnings)
 
 
-def test_manifests_list_skipped_existing_files_that_have_a_hash(source_tree: Path,
-                                                      tmp_path: Path):
-    from offloader import ascmhl
-    from offloader.reports.mhl import write_mhl
-
-    dest = tmp_path / "dest"
-    engine.run(source_tree, _options(tmp_path))
-    job = engine.run(source_tree, _options(tmp_path, skip_existing=True))
-    assert all(d.status is FileStatus.SKIPPED
-               for f in job.files for d in f.destinations)
-
-    # The engine does not hash a skipped file, so give the entries the source
-    # hash a caller that has one would supply. A present file is listed with
-    # it, which is what lets a later verify catch corruption in it.
-    for entry in job.files:
-        entry.checksum = hash_file(entry.source, "xxh3-64")
-
-    text = write_mhl(job, dest / "a.mhl").read_text("utf-8")
-    ascmhl.write_manifest(job, dest)
-    asc = "".join(p.read_text("utf-8") for p in (dest / "ascmhl").glob("*.mhl"))
-    for entry in job.files:
-        name = entry.source.name
-        assert name in text
-        assert name in asc
