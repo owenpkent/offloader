@@ -114,7 +114,7 @@ Exit status for `offload`:
 | Code | Meaning |
 | --- | --- |
 | `0` | Verified (or Copied under `--verify none`), and every report was written |
-| `1` | a file failed, or a source folder could not be listed |
+| `1` | a file failed, or a source folder could not be listed or was a skipped link |
 | `2` | usage or I/O error; nothing was attempted |
 | `3` | a destination was refused as unsafe; nothing was copied |
 | `4` | nothing failed, but the job is not Verified: an empty source, files skipped by `--skip-existing` (checked by size only), or a cancel |

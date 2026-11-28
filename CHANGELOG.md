@@ -59,7 +59,9 @@ project uses [semantic versioning][semver].
 - **A junction listed before its target claimed the real folder.** The real
   folder was skipped and its files landed under the alias. Directory symlinks
   and junctions are no longer entered at all, and each one skipped is named in
-  a warning.
+  a warning. A skipped link also fails the job like a folder that could not be
+  listed: the CLI exits `1` and the manifests carry an unhashed entry for it,
+  so `verify` fails until its target is offloaded directly.
 - **Reports overwrote copied files when the source held `<name>_Reports`.**
   Re-offloading a previous destination replaced the shuttle's own manifest
   after certifying it. Reports now go to the next free `<name>_Reports-N` with

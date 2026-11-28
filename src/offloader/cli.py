@@ -106,7 +106,7 @@ def _summarize(job: Job, reports: list[Path]) -> None:
             print(f"    ! {failure}", file=sys.stderr)
     if job.scan_errors:
         print(file=sys.stderr)
-        print(f"  {len(job.scan_errors)} folder(s) could not be read, so "
+        print(f"  {len(job.scan_errors)} folder(s) were not read, so "
               "their files were not copied:", file=sys.stderr)
         for problem in job.scan_errors:
             print(f"    {problem.describe()}", file=sys.stderr)

@@ -210,12 +210,20 @@ class FileEntry:
 
 @dataclass
 class ScanProblem:
-    """A directory under the source that the scan could not list."""
+    """A directory under the source whose files the scan did not reach.
+
+    Either it could not be listed, or it is a symlink or junction that was
+    deliberately not entered (`link`). Both leave files out of the job, so
+    both fail it and both get an unhashed manifest entry.
+    """
 
     path: Path
     error: str
+    link: bool = False
 
     def describe(self) -> str:
+        if self.link:
+            return f"{self.path} is a symbolic link or junction and was not followed"
         return f"could not list {self.path}: {self.error}"
 
 

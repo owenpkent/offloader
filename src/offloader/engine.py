@@ -770,7 +770,11 @@ def run(source_root: Path, options: OffloadOptions,
 
     for problem in scan_errors:
         counters.errors.append(problem.describe())
+    # A skipped link left files out just as an unlistable folder does, so it
+    # fails the job and gets an unhashed manifest entry too.
     for link in links:
+        scan_errors.append(ScanProblem(link, "not followed", link=True))
+        counters.errors.append(scan_errors[-1].describe())
         job.warnings.append(
             f"{link} is a symbolic link or junction and was not followed, so "
             "nothing under it was copied; offload its target directly if it "
@@ -1320,9 +1324,10 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         scan_errors=scan_errors,
         preserve_structure=options.preserve_structure,
     )
-    job.warnings.extend(
-        f"{link} is a symbolic link or junction and was not followed"
-        for link in links)
+    for link in links:
+        scan_errors.append(ScanProblem(link, "not followed", link=True))
+        job.warnings.append(
+            f"{link} is a symbolic link or junction and was not followed")
     thumb_dir = options.thumbnail_dir or (source_root / f"{job.name}_Reports" / "thumbs")
     thumb_memo = thumbs.DecoderMemo()
     total = sum(_size_or_zero(p) for p in files)
