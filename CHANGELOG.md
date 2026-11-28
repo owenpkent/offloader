@@ -27,6 +27,10 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **`report` exited `0` for a job the report called Failed.** It checked only
+  failed files, so an unlistable source folder or a skipped link passed. It now
+  exits `1` whenever the report's verdict is Failed.
+
 - **The duplicate-card warning stopped matching cards offloaded before.** The
   fingerprint is seeded with the source's folder name (and adds nothing for a
   drive root, where cards mount). Entries saved by earlier versions are now

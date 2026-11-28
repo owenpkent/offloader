@@ -292,8 +292,12 @@ def cmd_report(args: argparse.Namespace) -> int:
         args.footer,
     )
     _summarize(job, reports)
-    if any(f.status is FileStatus.FAILED for f in job.files):
-        return 1
+    # The same "Failed" the summary and the reports print: a failed or
+    # missing destination file, a folder that could not be listed, or a
+    # skipped link. `report` re-reads rather than copies, so the other
+    # `offload` verdicts (Incomplete and so on) do not apply to it.
+    if job.copy_status == "Failed":
+        return EXIT_FAILED
     return EXIT_REPORTS_FAILED if job.report_failures else 0
 
 

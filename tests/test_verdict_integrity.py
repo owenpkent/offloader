@@ -485,6 +485,21 @@ def test_a_junction_listed_before_its_target_does_not_claim_it(tmp_path):
     assert any("A_alias" in warning for warning in job.warnings)
 
 
+def test_report_exit_code_matches_a_failed_verdict_for_unlisted_folders(
+        tmp_path, monkeypatch, capsys):
+    """`report` looked only at FAILED files, so a source folder that could not
+    be listed (or a skipped link) exited 0 while the report said Failed."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    real = engine._is_directory_link
+    monkeypatch.setattr(engine, "_is_directory_link",
+                        lambda path: Path(path).name == "Alias" or real(path))
+    code = cli.main(["report", "--source", str(card), "--report-dir",
+                     str(tmp_path / "paperwork"), "--no-probe", "--quiet"])
+    assert code == 1
+    assert "Alias" in capsys.readouterr().err
+
+
 def test_a_skipped_link_fails_the_job_the_cli_and_verify(tmp_path, monkeypatch,
                                                         capsys):
     """A link is not entered, so nothing under it is copied. That is a folder
