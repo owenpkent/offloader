@@ -159,6 +159,16 @@ class Destination:
     modified: float | None = None
     error: str | None = None
 
+    @property
+    def placed(self) -> bool:
+        """Whether a copy of this file sits at its final path as a good copy.
+
+        Manifests list only placed copies. A cancelled, failed or skipped
+        destination has no file this run vouches for, so it must not be given
+        the source's hash.
+        """
+        return self.status in (FileStatus.VERIFIED, FileStatus.COPIED)
+
 
 @dataclass
 class FileEntry:

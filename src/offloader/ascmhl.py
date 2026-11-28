@@ -311,7 +311,14 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
         if destination_index >= len(entry.destinations):
             continue
         destination = entry.destinations[destination_index]
-        digest = destination.checksum or entry.checksum
+        if destination.placed:
+            digest = destination.checksum or entry.checksum
+        elif destination.status is FileStatus.FAILED:
+            # Failed evidence is kept only when destination bytes were hashed;
+            # the source's hash says nothing about what is at the destination.
+            digest = destination.checksum
+        else:
+            continue
         if not digest:
             continue
         try:

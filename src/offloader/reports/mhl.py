@@ -92,6 +92,8 @@ def write_mhl(job: Job, path: Path, *, destination_index: int = 0, **_options) -
     for entry in job.files:
         if destination_index < len(entry.destinations):
             destination = entry.destinations[destination_index]
+            if not destination.placed:
+                continue
             file_path, checksum = destination.path, destination.checksum or entry.checksum
         else:
             file_path, checksum = entry.source, entry.checksum
