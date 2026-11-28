@@ -135,7 +135,7 @@ python -m pytest -q
 Run the deeper property checks when relevant to safety or parser changes:
 
 ```powershell
-python -m pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_fuzz_parsers.py tests/test_edge_cases.py --fuzz -q
+python -m pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_fuzz_parsers.py tests/test_fuzz_state.py tests/test_edge_cases.py --fuzz -q
 ```
 
 A module that starts reading outside input needs an entry in

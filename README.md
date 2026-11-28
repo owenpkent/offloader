@@ -627,7 +627,7 @@ ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-945 tests at 87% line coverage. They cover formatting against the reference's
+954 tests at 87% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
@@ -646,7 +646,7 @@ real camera file when one is present.
 
 ### Property-based testing
 
-Four modules use [Hypothesis][hyp] to assert invariants over generated input
+Five modules use [Hypothesis][hyp] to assert invariants over generated input
 rather than over a handful of fixtures, each aimed at a different layer:
 
 - **`tests/test_fuzz.py`: what a filename can contain.** Names come off camera
@@ -666,6 +666,12 @@ rather than over a handful of fixtures, each aimed at a different layer:
   digest or a hash marked failed must never pass. Every target also runs under
   the shared oracle in `tests/fuzz_oracle.py`: only documented exceptions, a
   time and memory ceiling per input, and no NaN or infinity in the result.
+- **`tests/test_fuzz_state.py`: what is kept between runs.** The state file,
+  the history and the CLI's control file. Damaged content may be ignored but
+  never guessed at: a garbled control file never pauses or cancels a job, a
+  cancel stays final, claiming the control path never overwrites a file that
+  is not a control word, and a damaged history field costs that field, not
+  the record and its duplicate-card warning.
 - **`tests/test_edge_cases.py`: the layers between the bytes and the
   paperwork.** What ffprobe hands back, what a number formats to, what a digest
   compares equal to, what a name renders to.

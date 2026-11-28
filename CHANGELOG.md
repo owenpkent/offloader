@@ -10,8 +10,9 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
-Found by `tests/test_fuzz_parsers.py`, which fuzzes the documents offloader
-reads back. Each fix has the reproduction that found it.
+Found by `tests/test_fuzz_parsers.py` and `tests/test_fuzz_state.py`, which
+fuzz the documents offloader reads back and the files it keeps between
+runs. Each fix has the reproduction that found it.
 
 - **One damaged byte in a previous ASC MHL manifest cost the next one.** An
   XML declaration reading `encoding="TF-8"` raised `LookupError`, and a
@@ -19,6 +20,12 @@ reads back. Each fix has the reproduction that found it.
   error. The ASC MHL report then failed (recorded, not silent) instead of
   starting a new generation. `verify` now reports such a manifest as one that
   will not parse.
+- **A deeply nested state file stopped the history loading.** `[[[[...`
+  raised `RecursionError`, which `read_json` did not treat as damage, so the
+  promise that a corrupt state file never stops an offload did not hold.
+- **One overflowing count dropped a history record.** A `file_count` of
+  `1e400` made `int()` raise `OverflowError`, losing the record and the
+  duplicate-card warning its fingerprint provides. The count is now zero.
 - **An iXML frame rate of `inf` reached the sound report.** `float()` accepts
   `inf`, and a huge ratio overflows to it. Non-finite rates are now ignored,
   like a zero or negative one.

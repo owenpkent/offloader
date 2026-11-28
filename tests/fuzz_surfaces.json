@@ -8,7 +8,10 @@
     "A gap is a known limit, not a protection: do not delete one without a",
     "target that closes it."
   ],
-  "policed": ["src/offloader", "src/offloader/reports"],
+  "policed": [
+    "src/offloader",
+    "src/offloader/reports"
+  ],
   "exempt": {
     "src/offloader/gui": "Qt widgets. They read untrusted input only through engine, presets, volumes and history, which are listed here."
   },
@@ -33,15 +36,19 @@
       "gap": "Matching card filenames to their proxies is example-tested only."
     },
     "src/offloader/config.py": {
-      "targets": [],
-      "gap": "read_json on a corrupt or hostile state file is example-tested only."
+      "targets": [
+        "tests/test_fuzz_state.py::test_read_json_returns_the_value_or_the_default"
+      ]
     },
     "src/offloader/engine.py": {
       "targets": [
         "tests/test_fuzz_edges.py::test_flat_mode_never_silently_drops_a_file",
-        "tests/test_fuzz_edges.py::test_exclude_patterns_never_raise"
+        "tests/test_fuzz_edges.py::test_exclude_patterns_never_raise",
+        "tests/test_fuzz_state.py::test_control_read_means_a_word_or_no_opinion",
+        "tests/test_fuzz_state.py::test_a_damaged_control_file_never_changes_the_job",
+        "tests/test_fuzz_state.py::test_claim_never_overwrites_what_is_not_a_control_file"
       ],
-      "gap": "Control-file contents (JobControl) and source scanning are example-tested only; no generated sequence of copy, verify, cancel and cleanup with injected faults."
+      "gap": "Source scanning is example-tested only; no generated sequence of copy, verify, cancel and cleanup with injected faults."
     },
     "src/offloader/hashers.py": {
       "targets": [
@@ -50,8 +57,9 @@
       ]
     },
     "src/offloader/history.py": {
-      "targets": [],
-      "gap": "Corrupt history is a fixed list of bodies in test_fuzz_edges.py, not generated."
+      "targets": [
+        "tests/test_fuzz_state.py::test_history_keeps_every_record_it_can_identify"
+      ]
     },
     "src/offloader/installation.py": {
       "targets": [],
@@ -129,13 +137,19 @@
       "gap": "Volume labels and mount tables reported by the OS are example-tested only."
     },
     "src/offloader/reports/csv_report.py": {
-      "targets": ["tests/test_fuzz.py::test_csv_keeps_its_column_count"]
+      "targets": [
+        "tests/test_fuzz.py::test_csv_keeps_its_column_count"
+      ]
     },
     "src/offloader/reports/html.py": {
-      "targets": ["tests/test_fuzz.py::test_html_input_can_never_become_markup"]
+      "targets": [
+        "tests/test_fuzz.py::test_html_input_can_never_become_markup"
+      ]
     },
     "src/offloader/reports/mhl.py": {
-      "targets": ["tests/test_fuzz.py::test_mhl_is_always_well_formed_xml"]
+      "targets": [
+        "tests/test_fuzz.py::test_mhl_is_always_well_formed_xml"
+      ]
     },
     "src/offloader/reports/pdf.py": {
       "targets": [
