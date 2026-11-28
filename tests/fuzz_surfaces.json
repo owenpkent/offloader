@@ -46,9 +46,10 @@
         "tests/test_fuzz_edges.py::test_exclude_patterns_never_raise",
         "tests/test_fuzz_state.py::test_control_read_means_a_word_or_no_opinion",
         "tests/test_fuzz_state.py::test_a_damaged_control_file_never_changes_the_job",
-        "tests/test_fuzz_state.py::test_claim_never_overwrites_what_is_not_a_control_file"
+        "tests/test_fuzz_state.py::test_claim_never_overwrites_what_is_not_a_control_file",
+        "tests/test_fuzz_engine.py::test_an_offload_under_faults_keeps_the_safety_contract"
       ],
-      "gap": "Source scanning is example-tested only; no generated sequence of copy, verify, cancel and cleanup with injected faults."
+      "gap": "Source scanning is example-tested only. Faults are injected at the engine's I/O seams (open, read, write, fsync, replace, cache eviction), not below them; pause, paranoid rereads and concurrent instances are not in the fault plan."
     },
     "src/offloader/hashers.py": {
       "targets": [
