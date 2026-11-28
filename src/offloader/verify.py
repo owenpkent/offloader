@@ -31,11 +31,6 @@ from .ascmhl import directory_hashes as ascmhl_directory_hashes
 from .hashers import ALGORITHMS, hash_file
 from .integrity import evict_from_cache
 
-#: Where this tool files its own paperwork, as a pattern. Only used to read
-#: histories written before the writer recorded the directory itself; a current
-#: manifest carries the real path, which handles `--report-dir` as this cannot.
-REPORT_DIRECTORY_GLOB = "*_Reports"
-
 
 class EntryResult(str, Enum):
     OK = "ok"
@@ -261,10 +256,12 @@ def verify_manifest(
     is read off the device rather than out of memory.
 
     `check_directories` recomputes an ASC MHL manifest's directory hashes from
-    what is on disk. That means hashing the files the manifest does *not* list
-    as well: a renamed file is unlisted under its new name, and hashing it is
-    what turns "one file missing, one file unexpected" into the far stronger
-    "these are the same bytes, the name changed".
+    the files the manifest lists, mirroring the writer, whose directory hashes
+    and root hash cover only the job's own files. Files the manifest does not
+    list are never hashed: they are reported as unlisted, which is information
+    and not a failure, because a shared root legitimately holds other jobs. A
+    rename still fails, as a missing listed file, with the new name shown
+    alongside it as unlisted.
     """
     manifest = Path(manifest)
     entries = list(_entries(manifest))
@@ -288,9 +285,6 @@ def verify_manifest(
     #: Paths that can no longer stand as evidence, so that one bad file is not
     #: re-reported as a fresh failure for every directory above it.
     unsound: set[str] = set()
-    #: Paths on disk the manifest never mentioned. A directory that gained one
-    #: is *not* explained by its file failures, however many it has.
-    unexpected: set[str] = set()
 
     def note(path: Path, digest: str | None) -> str | None:
         """Record what a file hashes to now — a `digest` of `None` meaning it
@@ -357,20 +351,15 @@ def verify_manifest(
             expected_size=expected_size, actual_size=actual_size,
         ))
 
-    # The directory pass needs the unexpected files hashed, so it scans even
-    # when the caller did not ask for them to be reported.
-    if find_unlisted or ascmhl_root is not None:
+    if find_unlisted:
         listed = {p.resolve() for p, _, _, _ in entries}
         patterns = _ignore_patterns(ascmhl_root) if ascmhl_root is not None else []
         scan_root = (managed_root if ascmhl_root is not None
                      else _described_root(manifest, listed))
-        # Manifests written before the report directory was recorded as ignored
-        # say nothing about it, and folding the tool's own paperwork into a
-        # recomputed hash reports the report as a change to the tree. Keyed off
-        # the absence of any recorded pattern but the history's own folder, so
-        # it stops applying the moment a manifest describes its own layout.
-        legacy_paperwork = not [p for p in patterns if p != ASCMHL_DIRNAME]
 
+        # Listing only: nothing found here is hashed or folded into a directory
+        # hash, so a root shared with other jobs costs a directory walk and not
+        # a re-read of everything on it.
         for candidate in scan_root.rglob("*"):
             if not candidate.is_file() or candidate.suffix.lower() == ".mhl":
                 continue
@@ -382,24 +371,11 @@ def verify_manifest(
             relative = candidate.relative_to(scan_root).as_posix()
             if _ignored(relative, patterns):
                 continue
-
-            if find_unlisted:
-                report.unlisted.append(candidate)
-            if ascmhl_root is not None:
-                if legacy_paperwork and _ignored(relative, [REPORT_DIRECTORY_GLOB]):
-                    continue
-                unexpected.add(relative)
-                try:
-                    if bypass_cache:
-                        _evict(candidate)
-                    on_disk[relative] = hash_file(candidate, report.algorithm)
-                except OSError:
-                    unsound.add(relative)
+            report.unlisted.append(candidate)
 
     if recorded:
         report.directories = _directory_verdicts(
-            managed_root, recorded, report.algorithm, on_disk,
-            unsound, unexpected)
+            managed_root, recorded, report.algorithm, on_disk, unsound)
 
     return report
 
@@ -498,9 +474,11 @@ def _within(relative: str, directory: str) -> bool:
 
 def _directory_verdicts(base: Path, recorded: dict[str, tuple[str, str]],
                         algorithm_key: str, on_disk: dict[str, str],
-                        unsound: set[str],
-                        unexpected: set[str]) -> list[DirectoryVerdict]:
-    """Every recorded directory hash against the tree as it stands now."""
+                        unsound: set[str]) -> list[DirectoryVerdict]:
+    """Every recorded directory hash against the listed files as they stand now.
+
+    `on_disk` holds only files the manifest lists, as the writer's tree did, so
+    unrelated content under the same root cannot move a hash."""
     computed = ascmhl_directory_hashes(
         [(Path(relative), digest) for relative, digest in on_disk.items()],
         algorithm_key)
@@ -509,10 +487,9 @@ def _directory_verdicts(base: Path, recorded: dict[str, tuple[str, str]],
     for relative in sorted(recorded):
         expected_content, expected_structure = recorded[relative]
         path = base if relative == "." else base / relative
-        # Only fully explained when every difference underneath was already
-        # reported file by file. A file that arrived was not.
-        explained = (any(_within(bad, relative) for bad in unsound)
-                     and not any(_within(extra, relative) for extra in unexpected))
+        # Explained when a file underneath was already reported by its own
+        # verdict (missing, unreadable or mismatched).
+        explained = any(_within(bad, relative) for bad in unsound)
         found = computed.get(relative)
 
         if found is None:

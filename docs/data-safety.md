@@ -141,26 +141,28 @@ structure hash folds each name in with its hash, so it does not agree:
 ```
   3 checked: 1 missing, 2 ok; 2 of 2 directory hashes differ
   MISSING   ...\Clips\A001_C001.mov
-  RENAMED   (root)
-            every file still hashes as recorded, so a name changed or a file moved
-  RENAMED   Clips/
-            every file still hashes as recorded, so a name changed or a file moved
+  CHANGED   (root)
+            the bytes under this directory are not what was recorded
+  CHANGED   Clips/
+            the bytes under this directory are not what was recorded
   not in manifest: ...\Clips\A001_C001_take2.mov
 
 NOT VERIFIED — do not erase the source
 ```
 
-Whether that matters depends on the delivery. A tree whose bytes are intact but
-whose names are not is still wrong to hand to an archive that will look for them
-by path.
+The listed file is missing, so the verdict fails, and the new name is shown
+beside it. Whether a rename matters depends on the delivery: a tree whose bytes
+are intact but whose names are not is still wrong to hand to an archive that
+will look for them by path. The verifier does not hash the unlisted file, so it
+does not prove the bytes are unchanged under the new name.
 
-Recomputing costs more than checking the listed files. Proving a rename is only
-a rename means hashing what the manifest does *not* list, so a destination root
-holding anything besides this job is read too — and that happens whether or not
-the unlisted files were asked for, since the hashes are what the comparison
-needs. The job's own reports are excluded, because the manifest records where
-they went, but a shared archive drive is not. `--allow-cache` removes the
-eviction, not the reading.
+Directory and root hashes cover only the files the manifest lists, as the
+writer's did. Files the manifest does not list are never hashed, and are
+reported as "not in manifest" without failing the verdict, so a root shared with
+another card or an archive is neither a false NOT VERIFIED nor a full re-read.
+The consequence is that something added to a managed folder is mentioned but
+does not change a directory hash. OS junk the engine never copies (`.DS_Store`,
+`._*`, `Thumbs.db`, `desktop.ini`) is not mentioned at all.
 
 ### The manifest has to travel
 

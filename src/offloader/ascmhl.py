@@ -195,7 +195,11 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
             relative = Path(candidate).resolve().relative_to(root.resolve()).as_posix()
         except (ValueError, OSError):
             continue
-        if relative not in (".", "") and relative not in patterns:
+        if relative in (".", ""):
+            continue
+        # Entries are glob patterns, and a folder called `Day [1]` would read
+        # as a character class; escape so the name matches itself.
+        if relative not in patterns:
             patterns.append(relative)
     return patterns
 
