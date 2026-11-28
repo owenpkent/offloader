@@ -59,9 +59,9 @@ def test_volume_label_falls_back_to_folder_name():
 
 def test_card_token_prefers_the_volume_label_for_a_bare_root():
     """A card offloaded from its root has no folder name; what the operator
-    calls it is the volume label — A003, not a drive letter.
+    calls it is the volume label, A003, not a drive letter.
 
-    Uses each platform's own root: "E:/" is only a root on Windows — on POSIX
+    Uses each platform's own root: "E:/" is only a root on Windows, on POSIX
     it is a relative path whose *name* is "E:", which is exactly the case the
     folder name should win."""
     root = Path("C:/") if os.name == "nt" else Path("/")

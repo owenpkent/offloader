@@ -38,7 +38,7 @@ VERIFICATION_LABELS = {
 #: one option here whose cost is not obvious from its name.
 PARANOID_LABEL = "Read each source file twice and compare"
 PARANOID_TOOLTIP = (
-    "Catches a read that returned the wrong bytes without reporting an error — "
+    "Catches a read that returned the wrong bytes without reporting an error, "
     "the one fault no checksum can see, because the checksum is taken from what "
     "the read returned.\n\nCosts a second full pass over the card."
 )
@@ -164,7 +164,7 @@ class PresetEditor(QDialog):
         self._skip.setChecked(self._source.skip_existing)
         self._skip.setToolTip(
             "Compares size only, never contents. A speed option, not a safety "
-            "one — do not use it on a tree whose integrity is in question.")
+            "one, do not use it on a tree whose integrity is in question.")
         self._replace = QCheckBox(REPLACE_EXISTING_LABEL)
         self._replace.setChecked(self._source.replace_existing)
         self._replace.setToolTip(REPLACE_EXISTING_TOOLTIP)
