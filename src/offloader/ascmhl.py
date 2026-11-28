@@ -15,6 +15,7 @@ the root hash, and the C4 in the chain file all reproduce byte for byte.
 from __future__ import annotations
 
 import datetime as _dt
+import glob
 import platform
 import re
 from dataclasses import dataclass, field
@@ -199,6 +200,7 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
             continue
         # Entries are glob patterns, and a folder called `Day [1]` would read
         # as a character class; escape so the name matches itself.
+        relative = glob.escape(relative)
         if relative not in patterns:
             patterns.append(relative)
     return patterns

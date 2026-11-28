@@ -537,6 +537,27 @@ def test_os_junk_dropped_into_the_destination_is_not_reported(tmp_path: Path):
     assert report.unlisted == []
 
 
+def test_a_job_name_with_glob_characters_verifies_clean(tmp_path: Path):
+    """REGRESSION. The reports folder was recorded as the literal
+    `Shoot [Day 1]_Reports`, which fnmatch reads as a character class."""
+    destination = tmp_path / "shoot"
+    _offload_card(tmp_path, "A001", destination, job_name="Shoot [Day 1]")
+
+    manifest = verify.find_manifests(destination)[0]
+    assert "<pattern>Shoot [[]Day 1]_Reports</pattern>" in         manifest.read_text(encoding="utf-8")
+    report = verify.verify_manifest(manifest)
+    assert report.passed, report.summary()
+    assert not any("_Reports" in str(p) for p in report.unlisted)
+
+
+def test_a_literal_ignore_entry_from_older_manifests_still_matches():
+    assert verify._ignored("Shoot [Day 1]_Reports/Job.pdf",
+                           ["Shoot [Day 1]_Reports"])
+    assert verify._ignored("Shoot [Day 1]_Reports/Job.pdf",
+                           ["Shoot [[]Day 1]_Reports"])
+    assert not verify._ignored("Shoot D_Reports/Job.pdf", ["Shoot [[]Day 1]_Reports"])
+
+
 def test_a_freshly_offloaded_card_verifies_clean(tmp_path: Path):
     """REGRESSION. The reports land inside the destination after the manifest
     is written, so recomputing the root hash over everything on disk folded the

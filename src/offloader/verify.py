@@ -465,6 +465,12 @@ def _ignored(relative: str, patterns: list[str]) -> bool:
     parts = relative.split("/")
     ancestors = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
     for pattern in patterns:
+        # An entry naming the path or a component exactly is taken literally
+        # first. Manifests written before the writer escaped glob characters
+        # hold names like `Shoot [Day 1]_Reports`, where fnmatch would read
+        # `[Day 1]` as a character class and never match the folder.
+        if pattern in ancestors or pattern in parts:
+            return True
         if any(fnmatch.fnmatch(path, pattern) for path in ancestors):
             return True
         if any(fnmatch.fnmatch(part, pattern) for part in parts):
