@@ -404,7 +404,12 @@ class Job:
         if self.cancelled:
             return "Cancelled"
         if self.verification is VerificationMode.NONE:
-            return "Copied"
+            # Nothing was checked, so "Copied" has to mean something was
+            # actually copied. No files, or every file skipped on size alone,
+            # is incomplete here exactly as it is in the verified modes.
+            if any(f.status is FileStatus.COPIED for f in self.files):
+                return "Copied"
+            return "Incomplete"
         if all(f.status is FileStatus.VERIFIED for f in self.files) and self.files:
             return "Verified"
         return "Incomplete"

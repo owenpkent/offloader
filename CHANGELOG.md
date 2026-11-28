@@ -27,6 +27,11 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **`--verify none` read "Copied" for a run that copied nothing.** An empty
+  source, or a rerun where every file was skipped on size alone, exited `0`.
+  Under `none`, "Copied" now needs at least one file actually copied; the rest
+  are Incomplete (exit `4`), as in the verified modes.
+
 - **An infinite retry wait was never capped.** `Infinity` or `1e999` in
   presets.json, or a delay times backoff that overflowed, survived the clamp
   and `time.sleep(inf)` stalled the transfer. Delay and computed wait are now

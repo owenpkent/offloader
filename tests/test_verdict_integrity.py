@@ -758,3 +758,31 @@ def test_an_uppercase_previous_digest_still_labels_the_file_verified(tmp_path):
                for element in ET.parse(second).getroot().iter(f"{namespace}xxh64")
                if element.get("action")]
     assert actions == ["verified"]
+
+
+# ------------------------- --verify none: skipped-only and empty are incomplete
+
+
+def test_verify_none_skipped_only_and_empty_runs_are_incomplete(tmp_path):
+    """`copy_status` returned "Copied" with no files, or when every file was
+    skipped on size alone, so `exit_code` said OK where its own comment says
+    such runs are incomplete."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(3000)})
+    dest = tmp_path / "dst"
+    first = engine.run(card, _options(dest, verification=VerificationMode.NONE))
+    assert first.copy_status == "Copied"
+    assert cli.exit_code(first) == 0
+
+    again = engine.run(card, _options(dest, verification=VerificationMode.NONE,
+                                      skip_existing=True))
+    assert [f.status for f in again.files] == [FileStatus.SKIPPED]
+    assert again.copy_status == "Incomplete"
+    assert cli.exit_code(again) == cli.EXIT_INCOMPLETE
+
+    nothing = tmp_path / "nothing"
+    nothing.mkdir()
+    empty = engine.run(nothing, _options(tmp_path / "dst2",
+                                         verification=VerificationMode.NONE))
+    assert empty.files == []
+    assert empty.copy_status == "Incomplete"
+    assert cli.exit_code(empty) == cli.EXIT_INCOMPLETE
