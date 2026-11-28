@@ -12,7 +12,7 @@ import shutil
 import string
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 #: Directory names that only camera firmware creates. Kept deliberately narrow:
 #: broader guesses like "misc" or a vendor name match ordinary NAS folders and
@@ -290,12 +290,35 @@ def volume_label(path: Path) -> str | None:
     import ctypes
 
     kernel32 = ctypes.windll.kernel32
-    buffer = ctypes.create_unicode_buffer(261)
-    ok = kernel32.GetVolumeInformationW(
-        ctypes.c_wchar_p(Path(path).anchor or str(path)), buffer, 261,
-        None, None, None, None, 0,
-    )
-    return (buffer.value or None) if ok else None
+    # Per-thread error mode, as in `_windows_probe`: an empty card reader must
+    # not pop an "insert a disk" dialog from whichever thread asks.
+    previous = ctypes.c_uint(0)
+    kernel32.SetThreadErrorMode(0x0001 | 0x0002, ctypes.byref(previous))
+    try:
+        buffer = ctypes.create_unicode_buffer(261)
+        ok = kernel32.GetVolumeInformationW(
+            ctypes.c_wchar_p(Path(path).anchor or str(path)), buffer, 261,
+            None, None, None, None, 0,
+        )
+        return (buffer.value or None) if ok else None
+    finally:
+        kernel32.SetThreadErrorMode(previous.value, None)
+
+
+def default_source_name(source: Path) -> str | None:
+    """A cheap name for a source, safe to call on the UI thread.
+
+    A folder is named after itself. Only a drive root has no name, and only a
+    local one is worth a `volume_label` query. A UNC share root (`\\\\srv\\share`)
+    would make that query an SMB round-trip that freezes the window, so it is
+    named after the share instead."""
+    source = Path(source)
+    if source.name:
+        return source.name
+    anchor = str(PureWindowsPath(source).anchor)
+    if anchor.startswith("\\\\"):
+        return anchor.rstrip("\\").rsplit("\\", 1)[-1] or None
+    return volume_label(source)
 
 
 def find_volume(path: Path) -> Volume | None:

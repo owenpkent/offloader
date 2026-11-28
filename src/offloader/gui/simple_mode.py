@@ -23,7 +23,7 @@ from ..hashers import ALGORITHMS
 from ..models import Profile, VerificationMode
 from ..presets import Preset
 from ..reports import WRITERS
-from ..volumes import volume_label
+from ..volumes import default_source_name
 from .preset_editor import PARANOID_LABEL, PARANOID_TOOLTIP, VERIFICATION_LABELS
 from .widgets import DestinationList, SourceDropZone, button, column, label, row
 
@@ -135,7 +135,7 @@ class SimpleModePanel(QWidget):
     @staticmethod
     def _default_name(source: Path) -> str:
         source = Path(source)
-        return source.name or volume_label(source) or "Offload"
+        return default_source_name(source) or "Offload"
 
     def set_queue_busy(self, busy: bool) -> None:
         """Tell the panel whether the queue is already working. Jobs run one

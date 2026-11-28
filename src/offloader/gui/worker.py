@@ -19,7 +19,7 @@ from .. import engine, history, naming
 from ..models import Job
 from ..presets import Preset
 from ..reports import WRITERS
-from ..volumes import volume_label
+from ..volumes import default_source_name
 
 #: Trailing window over which throughput is measured. Long enough to smooth
 #: per-chunk jitter, short enough that a stall shows up within seconds.
@@ -225,7 +225,7 @@ class QueueController(QObject):
         source = Path(source)
         resolved = name or naming.build(
             preset.naming_template, source,
-            volume_label=volume_label(source), taken=self._taken_names()
+            volume_label=default_source_name(source), taken=self._taken_names()
         )
         item = QueueItem(
             identifier=self._next_id,
