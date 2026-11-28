@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import builtins
 import errno
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -662,3 +664,57 @@ def test_a_single_recovered_sector_is_still_named_exactly(tmp_path: Path,
     recovered = [w for w in job.warnings if "recovered" in w]
     assert len(recovered) == 1, recovered
     assert "at byte 8192 on attempt 2" in recovered[0]
+
+
+# ------------------------------------------------- cancel during a retry wait
+
+
+def test_cancel_interrupts_a_chunk_level_retry_wait(tmp_path: Path, monkeypatch):
+    card = tmp_path / "card"
+    card.mkdir()
+    (card / "A001_C001.mov").write_bytes(b"IRREPLACEABLE " * 4000)
+
+    _patch_source_reads(monkeypatch, card, {"n": 0}, limit=10**6)
+    control = engine.JobControl()
+    threading.Timer(0.5, control.cancel).start()
+
+    started = time.monotonic()
+    job = engine.run(
+        card,
+        _options(tmp_path, retry=retry.RetryPolicy(attempts=3, delay=30)),
+        None, control)
+    elapsed = time.monotonic() - started
+    monkeypatch.undo()
+
+    assert elapsed < 10
+    assert job.cancelled
+    dest = tmp_path / "dest"
+    assert not (dest / "A001_C001.mov").exists()
+    assert not list(dest.rglob("*.offloader-partial"))
+
+
+def test_cancel_interrupts_a_whole_file_retry_wait(tmp_path: Path, monkeypatch):
+    card = tmp_path / "card"
+    card.mkdir()
+    (card / "A001_C001.mov").write_bytes(b"IRREPLACEABLE " * 4000)
+
+    def failing_copy(*args, **kwargs):
+        raise _os_error(errno.EIO, winerror=1117)
+
+    monkeypatch.setattr(engine, "_copy_fanout", failing_copy)
+    control = engine.JobControl()
+
+    def progress(event: engine.ProgressEvent) -> None:
+        if event.stage == "retry":
+            threading.Timer(0.3, control.cancel).start()
+
+    started = time.monotonic()
+    job = engine.run(
+        card,
+        _options(tmp_path, retry=retry.RetryPolicy(attempts=3, delay=30)),
+        progress, control)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 10
+    assert job.cancelled
+    assert not (tmp_path / "dest" / "A001_C001.mov").exists()

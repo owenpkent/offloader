@@ -13,6 +13,7 @@ import os
 import queue
 import shutil
 import threading
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -144,6 +145,24 @@ class JobControl:
             self._resume.wait()
         if self._cancelled.is_set():
             raise JobCancelled()
+
+    def sleep(self, seconds: float) -> None:
+        """Wait `seconds`, but stay responsive: raise `JobCancelled` as soon
+        as the job is cancelled, and hold (without the clock stopping) while
+        paused. Used for retry waits, which can be tens of seconds long.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            self.checkpoint()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self._cancelled.wait(min(remaining, 0.1))
+
+
+def _sleeper(control: JobControl | None) -> Callable[[float], None]:
+    """The sleep function retry waits should use for this job."""
+    return control.sleep if control is not None else time.sleep
 
 
 @dataclass
@@ -350,7 +369,8 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
                     control.checkpoint()
                 try:
                     chunk, attempts = retry_mod.call(read_one, retry,
-                                                     before_retry=recover)
+                                                     before_retry=recover,
+                                                     sleep=_sleeper(control))
                 except OSError as exc:
                     if retry.enabled and retry_mod.is_transient(exc):
                         raise retry_mod.Exhausted(
@@ -696,6 +716,7 @@ def run(source_root: Path, options: OffloadOptions,
             result, used = retry_mod.call(
                 copy_once, options.retry,
                 on_retry=note_retry, before_retry=rewind,
+                sleep=_sleeper(control),
             )
             src_sum, dst_sums = result.source_checksum, result.destination_checksums
             if used > 1:
@@ -769,6 +790,7 @@ def run(source_root: Path, options: OffloadOptions,
                                 p, options.algorithm,
                                 checkpoint=control.checkpoint if control else None),
                             options.retry,
+                            sleep=_sleeper(control),
                         )
                         if verify_attempts > 1:
                             job.warnings.append(
