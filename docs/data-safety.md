@@ -292,10 +292,12 @@ both would be reported `Verified` and the report would attest to a file that is
 no longer there.
 
 The collision is detected against the scan, before any byte moves, and the
-offload refuses with both source paths named. Paths are compared through
-`os.path.normcase`, so on Windows this also catches two names differing only in
-case: distinct on the case-sensitive volume they came from, one file on the
-volume they are going to.
+offload refuses with both source paths named. Paths are compared casefolded
+and Unicode-normalized (NFC) on every platform, because the destination's case
+sensitivity is unknown: two names differing only in case or composition are
+distinct on the volume they came from but one file on APFS, exFAT or NTFS.
+Refusing a flatten that would collide only on a case-insensitive volume is the
+safe direction.
 
 ## What is still not protected
 
@@ -317,14 +319,6 @@ known.
   a rerun (a false alarm, in the safe direction).
 - **Concurrent instances.** One app instance serialises its queue. Two instances
   pointed at the same destination are not coordinated.
-- **Case-only filename collisions on a case-insensitive destination, off
-  Windows.** The collision check compares with `os.path.normcase`, which folds
-  case on Windows and is the identity elsewhere. Copying on Linux or macOS from
-  a case-sensitive source onto a case-insensitive destination (an exFAT card,
-  an SMB share) is therefore the one arrangement where `Clip.mov` and
-  `clip.MOV` are still two files at the source and one at the destination.
-  Detecting it means asking the destination filesystem what it considers
-  distinct, which is not implemented.
 - **Duplicate detection for cards offloaded before this version.** The
   fingerprint now includes the source's name as well as its listing, so entries
   recorded earlier no longer match and their cards will not raise the

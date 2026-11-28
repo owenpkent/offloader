@@ -291,10 +291,10 @@ paperwork. Each fix has the reproduction that found it.
   folders left one file on disk and *both* rows reading VERIFIED, because each
   was verified as it landed, before the next overwrote it. Full verification
   passed them too. The collision is now detected against the scan, before a
-  byte moves, and the job refuses with both paths named. Paths compare through
-  `os.path.normcase`, so on Windows this also catches two names differing only
-  in case: distinct on the case-sensitive volume they came from, one file on
-  the volume they are going to.
+  byte moves, and the job refuses with both paths named. Names compare
+  casefolded and Unicode-normalized on every platform, since the destination's
+  case sensitivity is unknown: two names differing only in case are distinct on
+  the volume they came from, one file on APFS, exFAT or NTFS.
 - **One malformed clip aborted the whole offload.** `engine.run` called
   `probe()` with no guard, and `probe()` did not guard its own parsers, so a
   BRAW whose atom headers lied, or an ordinary clip whose audio stream ffprobe

@@ -14,6 +14,7 @@ import queue
 import stat as stat_mod
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -111,6 +112,12 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
         seen[resolved] = Path(destination)
 
 
+def _collision_key(path: Path) -> str:
+    """A name as a case-insensitive, normalization-insensitive volume sees it."""
+    text = unicodedata.normalize("NFC", os.path.normcase(str(path)))
+    return unicodedata.normalize("NFC", text.casefold())
+
+
 def assert_no_destination_collisions(
     sources: Sequence[Path], source_root: Path,
     destination_roots: Sequence[Path], preserve_structure: bool,
@@ -124,9 +131,12 @@ def assert_no_destination_collisions(
     which is not at the destination is worse than no report, so this is caught
     up front, before a single byte moves.
 
-    Paths are compared with `os.path.normcase`, so on Windows this also
-    catches two names differing only in case: distinct on the case-sensitive
-    volume they came from, one file on the volume they are going to.
+    Paths are compared casefolded and Unicode-normalized (NFC) on every
+    platform, because whether the destination volume is case-insensitive
+    (NTFS, APFS, exFAT) is unknown from here. Two names differing only in case
+    or composition are distinct on the volume they came from but one file on
+    such a destination. Refusing a flatten that would collide only on a
+    case-insensitive volume is the safe direction.
     """
     claimed: dict[str, Path] = {}
     collisions: list[tuple[Path, Path, Path]] = []
@@ -134,7 +144,7 @@ def assert_no_destination_collisions(
     for source in sources:
         for root in destination_roots:
             target = _destination_for(source, source_root, root, preserve_structure)
-            key = os.path.normcase(str(target))
+            key = _collision_key(target)
             if key in claimed:
                 collisions.append((claimed[key], source, target))
             else:
