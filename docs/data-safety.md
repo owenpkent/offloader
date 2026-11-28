@@ -221,6 +221,13 @@ Supersession runs one way only:
 - Only an entry with no hash can be superseded. A hashed entry is never
   answered by a later manifest, so a copy corrupted since an earlier run still
   fails on that run's manifest, whatever a later run recorded.
+- A folder marker (a source folder that could not be listed, or a skipped
+  link, recorded as one unhashed entry at the folder's path) is superseded by a
+  newer manifest for the same destination root when that manifest lists at
+  least one hashed file under the folder and every entry it lists under the
+  folder matched. Any unhashed, missing, mismatched or unreadable entry under
+  the folder keeps the marker failing: a rerun lists the files inside a folder,
+  never the folder itself, so exact-path matching could never clear it.
 - Only a hashed entry that matched can supersede. A later run that could not
   read the file lists it unhashed, and that entry fails on its own.
 - "Newer" is the manifest's own recorded time (MHL 1.1 `finishdate`, ASC MHL

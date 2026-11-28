@@ -27,6 +27,12 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A folder marker in a failed run's manifest could never be superseded.** A
+  rerun lists the files inside a folder that could not be listed, never the
+  folder, so the marker kept failing `verify`. A newer manifest now supersedes
+  it when it lists at least one hashed file under the folder and everything it
+  lists there matched.
+
 - **`--verify none` read "Copied" for a run that copied nothing.** An empty
   source, or a rerun where every file was skipped on size alone, exited `0`.
   Under `none`, "Copied" now needs at least one file actually copied; the rest
