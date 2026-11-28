@@ -967,6 +967,7 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                   else {})
     owns = _invert_companions(belongs_to)
     all_hashed = True
+    hashed_any = False
     evict_noted = False
 
     for index, source in enumerate(files):
@@ -993,8 +994,13 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         for root in job.destination_roots:
             target = _destination_for(source, source_root, root, options.preserve_structure)
             if not target.exists():
-                entry.destinations.append(Destination(root=root, path=target,
-                                                      status=FileStatus.SKIPPED))
+                # SKIPPED means a file is present and left alone, so a missing
+                # one is a failure, not a skip. It carries no checksum, which
+                # keeps it out of the manifests.
+                entry.destinations.append(
+                    Destination(root=root, path=target,
+                                status=FileStatus.FAILED,
+                                error="missing at destination"))
                 continue
             status, checksum = FileStatus.COPIED, None
             if entry.checksum and not _same_file(source, target):
@@ -1010,6 +1016,7 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                     )
                 try:
                     checksum = hash_file(target, options.algorithm)
+                    hashed_any = True
                     status = (FileStatus.VERIFIED if checksum == entry.checksum
                               else FileStatus.FAILED)
                 except OSError:
@@ -1039,7 +1046,7 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
     # Claim a verification level only for work this call did. Anything that
     # was not read back (no hash algorithm, or the source standing in as its
     # own destination) leaves the job at NONE.
-    job.verification = (VerificationMode.FULL if all_hashed
+    job.verification = (VerificationMode.FULL if all_hashed and hashed_any
                         else VerificationMode.NONE)
     job.finished = _dt.datetime.now()
     return job

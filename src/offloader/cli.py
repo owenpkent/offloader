@@ -301,7 +301,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         args.footer,
     )
     _summarize(job, reports)
-    return 0
+    return 1 if any(f.status is FileStatus.FAILED for f in job.files) else 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:

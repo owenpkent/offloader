@@ -180,8 +180,11 @@ def test_rescan_does_not_claim_verification_it_did_not_do(
 
 def test_rescan_flags_a_missing_destination(source_tree: Path, tmp_path: Path):
     job = engine.rescan(source_tree, [tmp_path / "never-written"], _options(tmp_path))
-    assert all(d.status is FileStatus.SKIPPED
+    assert all(d.status is FileStatus.FAILED and d.checksum is None
+               and d.error == "missing at destination"
                for f in job.files for d in f.destinations)
+    assert job.verification is VerificationMode.NONE
+    assert job.final_status == "Failed"
 
 
 # ------------------------------------------------------- overlapped read-ahead
