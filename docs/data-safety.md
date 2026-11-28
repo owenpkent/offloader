@@ -173,8 +173,10 @@ failed and silently fell back to absolute paths. Now `os.path.relpath` is used,
 so entries look like `../Clips/A001_C001.mov` and the manifest works wherever the
 tree is mounted.
 
-A manifest lists only destinations that hold a copy. One whose copy was
-cancelled or never placed is left out rather than recorded as present.
+A manifest lists every file for each destination, including a copy that
+failed or was cancelled, so it never reads as complete when it is not. Such a
+copy carries the source checksum, never the destination's own, and ASC MHL
+labels it `failed`, so a later `verify` of that destination fails.
 
 A manifest is also written **per destination**. One that lives only with the
 first copy cannot re-verify the second — and the second copy is the one that
