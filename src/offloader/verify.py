@@ -28,6 +28,7 @@ from xml.etree import ElementTree as ET
 from .ascmhl import ASCMHL_DIRNAME
 from .ascmhl import NAMESPACE as ASCMHL_NAMESPACE
 from .ascmhl import directory_hashes as ascmhl_directory_hashes
+from .engine import DEFAULT_EXCLUDES, is_excluded
 from .hashers import ALGORITHMS, hash_file
 from .integrity import evict_from_cache
 
@@ -370,6 +371,11 @@ def verify_manifest(
                 continue
             relative = candidate.relative_to(scan_root).as_posix()
             if _ignored(relative, patterns):
+                continue
+            # What the engine never copies is not a stowaway: Finder and
+            # Explorer create these just by browsing the folder.
+            if any(is_excluded(Path(part), DEFAULT_EXCLUDES)
+                   for part in relative.split("/")):
                 continue
             report.unlisted.append(candidate)
 

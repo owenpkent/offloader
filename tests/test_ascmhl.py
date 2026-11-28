@@ -525,6 +525,18 @@ def test_unlisted_files_are_never_hashed(tmp_path: Path, monkeypatch):
     assert any(p.name == "other.bin" for p in report.unlisted)
 
 
+def test_os_junk_dropped_into_the_destination_is_not_reported(tmp_path: Path):
+    destination = tmp_path / "shoot"
+    _offload_card(tmp_path, "A001", destination)
+    (destination / "Clips" / ".DS_Store").write_bytes(b"finder")
+    (destination / "Clips" / "._A001_C001.mov").write_bytes(b"fork")
+    (destination / "Thumbs.db").write_bytes(b"explorer")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert report.unlisted == []
+
+
 def test_a_freshly_offloaded_card_verifies_clean(tmp_path: Path):
     """REGRESSION. The reports land inside the destination after the manifest
     is written, so recomputing the root hash over everything on disk folded the
