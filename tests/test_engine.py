@@ -151,6 +151,32 @@ def test_rescan_describes_a_tree_without_copying(source_tree: Path, tmp_path: Pa
                for f in job.files for d in f.destinations)
 
 
+def test_rescan_hashes_destination_bytes_before_saying_verified(
+        source_tree: Path, tmp_path: Path):
+    engine.run(source_tree, _options(tmp_path))
+    victim = next(p for p in (tmp_path / "dest").rglob("*") if p.is_file())
+    data = bytearray(victim.read_bytes())
+    data[0] ^= 0xFF
+    victim.write_bytes(bytes(data))
+
+    job = engine.rescan(source_tree, [tmp_path / "dest"], _options(tmp_path))
+
+    statuses = {d.path: d.status for f in job.files for d in f.destinations}
+    assert statuses[victim] is FileStatus.FAILED
+    assert sum(s is FileStatus.VERIFIED for s in statuses.values()) == 2
+    assert job.verification is VerificationMode.FULL
+
+
+def test_rescan_does_not_claim_verification_it_did_not_do(
+        source_tree: Path, tmp_path: Path):
+    # With no destination given the source is its own destination: nothing
+    # was read back, so neither the job nor the file may say verified.
+    job = engine.rescan(source_tree, [], _options(tmp_path))
+    assert job.verification is VerificationMode.NONE
+    assert all(d.status is FileStatus.COPIED
+               for f in job.files for d in f.destinations)
+
+
 def test_rescan_flags_a_missing_destination(source_tree: Path, tmp_path: Path):
     job = engine.rescan(source_tree, [tmp_path / "never-written"], _options(tmp_path))
     assert all(d.status is FileStatus.SKIPPED

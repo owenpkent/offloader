@@ -898,6 +898,13 @@ def run(source_root: Path, options: OffloadOptions,
     return job
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def rescan(source_root: Path, destination_roots: Sequence[Path],
            options: OffloadOptions,
            progress: ProgressCallback | None = None) -> Job:
@@ -937,6 +944,8 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
     belongs_to = (companions.group(files) if options.profile.probes_media
                   else {})
     owns = _invert_companions(belongs_to)
+    all_hashed = True
+    evict_noted = False
 
     for index, source in enumerate(files):
         stat = source.stat()
@@ -961,15 +970,38 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
 
         for root in job.destination_roots:
             target = _destination_for(source, source_root, root, options.preserve_structure)
-            exists = target.exists()
+            if not target.exists():
+                entry.destinations.append(Destination(root=root, path=target,
+                                                      status=FileStatus.SKIPPED))
+                continue
+            status, checksum = FileStatus.COPIED, None
+            if entry.checksum and not _same_file(source, target):
+                # "Verified" is only said of bytes actually read back, so the
+                # destination is hashed here rather than assumed from existing.
+                evicted = integrity.evict_from_cache(target)
+                if not evicted and not evict_noted:
+                    evict_noted = True
+                    job.warnings.append(
+                        "could not evict files from the page cache on this "
+                        "platform, so the destination may have been read from "
+                        "memory rather than the device"
+                    )
+                try:
+                    checksum = hash_file(target, options.algorithm)
+                    status = (FileStatus.VERIFIED if checksum == entry.checksum
+                              else FileStatus.FAILED)
+                except OSError:
+                    status = FileStatus.FAILED
+            if status is not FileStatus.VERIFIED and status is not FileStatus.FAILED:
+                all_hashed = False
             entry.destinations.append(
                 Destination(
                     root=root,
                     path=target,
-                    status=FileStatus.VERIFIED if exists else FileStatus.SKIPPED,
-                    checksum=entry.checksum if exists else None,
-                    created=entry.created if exists else None,
-                    modified=entry.modified if exists else None,
+                    status=status,
+                    checksum=checksum,
+                    created=entry.created,
+                    modified=entry.modified,
                 )
             )
 
@@ -982,5 +1014,10 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                 )
         job.files.append(entry)
 
+    # Claim a verification level only for work this call did. Anything that
+    # was not read back (no hash algorithm, or the source standing in as its
+    # own destination) leaves the job at NONE.
+    job.verification = (VerificationMode.FULL if all_hashed
+                        else VerificationMode.NONE)
     job.finished = _dt.datetime.now()
     return job
