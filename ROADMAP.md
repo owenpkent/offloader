@@ -39,7 +39,7 @@ example. BRAW metadata comes out of the container because ffprobe cannot read
 the format at all, and has been run over 510 real clips from two camera bodies.
 
 `offloader verify` re-checks the ASC MHL directory content and structure hashes,
-not only the file hashes — so a rename or a moved file, which every file hash
+not only the file hashes, so a rename or a moved file, which every file hash
 agrees is fine, is reported as the structure-hash mismatch it is. See
 [`docs/ascmhl.md`](docs/ascmhl.md#directory-hashes).
 
