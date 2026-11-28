@@ -25,10 +25,10 @@ REFRESH_MS = 4000
 
 
 def scan_batches():
-    """Yield (volumes, final) — local drives first, network shares after.
+    """Yield (volumes, final), local drives first, network shares after.
 
     A network probe is a synchronous SMB round-trip that can take seconds; the
-    fixed and removable drives — the ones an offload actually uses — must not
+    fixed and removable drives, the ones an offload actually uses, must not
     wait behind it. Each phase probes its roots concurrently, so the wait per
     batch is the slowest probe, not the sum.
     """
@@ -120,7 +120,7 @@ class VolumeWatcher(QObject):
             # The local half of a scan whose network shares are still being
             # probed. Keep the shares from the previous scan rather than
             # tearing their rows down for a few seconds every poll. Dedup by
-            # root, not resolved root — resolving a network path is itself a
+            # root, not resolved root, resolving a network path is itself a
             # round-trip, and this runs on the UI thread.
             known = {v.root: v for v in self._volumes
                      if v.drive_type == "network"}

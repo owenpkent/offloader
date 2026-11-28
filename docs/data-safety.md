@@ -140,32 +140,34 @@ that the manifest lists it; see "A manifest lists what did not arrive" below.
 
 Where the manifest is an ASC MHL history, the directory hashes are recomputed
 too, and they catch the one class of change no checksum can. Rename a clip and
-every file still hashes exactly as recorded — the bytes did not move. The
+every file still hashes exactly as recorded, the bytes did not move. The
 structure hash folds each name in with its hash, so it does not agree:
 
 ```
   3 checked: 1 missing, 2 ok; 2 of 2 directory hashes differ
   MISSING   ...\Clips\A001_C001.mov
-  RENAMED   (root)
-            every file still hashes as recorded, so a name changed or a file moved
-  RENAMED   Clips/
-            every file still hashes as recorded, so a name changed or a file moved
+  CHANGED   (root)
+            the bytes under this directory are not what was recorded
+  CHANGED   Clips/
+            the bytes under this directory are not what was recorded
   not in manifest: ...\Clips\A001_C001_take2.mov
 
-NOT VERIFIED — do not erase the source
+NOT VERIFIED: do not erase the source
 ```
 
-Whether that matters depends on the delivery. A tree whose bytes are intact but
-whose names are not is still wrong to hand to an archive that will look for them
-by path.
+The listed file is missing, so the verdict fails, and the new name is shown
+beside it. Whether a rename matters depends on the delivery: a tree whose bytes
+are intact but whose names are not is still wrong to hand to an archive that
+will look for them by path. The verifier does not hash the unlisted file, so it
+does not prove the bytes are unchanged under the new name.
 
-Recomputing costs more than checking the listed files. Proving a rename is only
-a rename means hashing what the manifest does *not* list, so a destination root
-holding anything besides this job is read too — and that happens whether or not
-the unlisted files were asked for, since the hashes are what the comparison
-needs. The job's own reports are excluded, because the manifest records where
-they went, but a shared archive drive is not. `--allow-cache` removes the
-eviction, not the reading.
+Directory and root hashes cover only the files the manifest lists, as the
+writer's did. Files the manifest does not list are never hashed, and are
+reported as "not in manifest" without failing the verdict, so a root shared with
+another card or an archive is neither a false NOT VERIFIED nor a full re-read.
+The consequence is that something added to a managed folder is mentioned but
+does not change a directory hash. OS junk the engine never copies (`.DS_Store`,
+`._*`, `Thumbs.db`, `desktop.ini`) is not mentioned at all.
 
 ### The manifest has to travel
 
@@ -314,7 +316,7 @@ known.
 
 - **Controller and drive caches.** As above: `full` verification proves the
   operating system is not lying. It cannot prove the drive is not.
-- **Source read errors that return garbage instead of raising** — unless
+- **Source read errors that return garbage instead of raising**, unless
   `--paranoid` is on, which reads the source a second time and compares. Off by
   default because it costs a full extra pass over the card. See "Reading the
   source twice" below.
@@ -370,7 +372,7 @@ delay, so only errors with a plausible transient cause qualify: `EIO`, `EBUSY`,
 
 A failed *read* is retried at the chunk it failed on, not by restarting the
 file. A chunk is only hashed once it has arrived whole, so a read that failed
-produced no checksum state to unwind — recovering a bad sector near the end of a
+produced no checksum state to unwind, recovering a bad sector near the end of a
 79 GB clip costs one 8 MiB re-read rather than 79 GB. The source is reopened and
 sought back to the offset, because a reader that dropped off the bus needs its
 handle re-established. Once a chunk has had every attempt the policy allows, the
@@ -395,7 +397,7 @@ recovery would be the wrong outcome.
 ## Reading the source twice
 
 Everything above compares the destination against the source's checksum. That
-checksum is computed from whatever the read returned — so a read that hands back
+checksum is computed from whatever the read returned, so a read that hands back
 wrong bytes *without raising* produces a destination which faithfully matches a
 corrupted source, and verifies clean at every level: file hashes, directory
 hashes, read-back off the platter, all of it. The copy is a perfect reproduction
@@ -409,8 +411,8 @@ offloader offload --source E:\ --dest D:\A001 --verify full --paranoid
 
 The page cache is dropped before the second read, or it would compare the first
 read against itself; where the platform cannot drop it the job says so rather
-than claim the guarantee. A disagreement is not adjudicated — there is no basis
-for deciding which read was true — so it is retried, and a source that will not
+than claim the guarantee. A disagreement is not adjudicated, there is no basis
+for deciding which read was true, so it is retried, and a source that will not
 read the same twice fails that file and leaves nothing behind.
 
 It costs a second full pass over the card, which is why it is opt-in rather than
@@ -422,8 +424,8 @@ A BRAW `.sidecar` carries the clip's grade. Delivered without its clip it is
 nothing; the clip delivered without it has silently lost the grade. The same
 goes for the proxy a camera writes beside the original.
 
-These are matched to their clip by stem — the only relationship cameras actually
-record — and a clip that copies while a file belonging to it does not is a job
+These are matched to their clip by stem, the only relationship cameras actually
+record, and a clip that copies while a file belonging to it does not is a job
 warning, not two rows twenty lines apart in a table nobody reads to the end. An
 ambiguous stem, two takes of the same name in different folders, is left
 unlinked: naming the wrong clip would be worse than saying nothing, because the
