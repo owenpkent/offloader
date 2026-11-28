@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from offloader import engine, hashers
+from offloader.hashers import hash_file
 from offloader.models import FileStatus, VerificationMode
 
 
@@ -151,10 +152,39 @@ def test_rescan_describes_a_tree_without_copying(source_tree: Path, tmp_path: Pa
                for f in job.files for d in f.destinations)
 
 
+def test_rescan_hashes_destination_bytes_before_saying_verified(
+        source_tree: Path, tmp_path: Path):
+    engine.run(source_tree, _options(tmp_path))
+    victim = next(p for p in (tmp_path / "dest").rglob("*") if p.is_file())
+    data = bytearray(victim.read_bytes())
+    data[0] ^= 0xFF
+    victim.write_bytes(bytes(data))
+
+    job = engine.rescan(source_tree, [tmp_path / "dest"], _options(tmp_path))
+
+    statuses = {d.path: d.status for f in job.files for d in f.destinations}
+    assert statuses[victim] is FileStatus.FAILED
+    assert sum(s is FileStatus.VERIFIED for s in statuses.values()) == 2
+    assert job.verification is VerificationMode.FULL
+
+
+def test_rescan_does_not_claim_verification_it_did_not_do(
+        source_tree: Path, tmp_path: Path):
+    # With no destination given the source is its own destination: nothing
+    # was read back, so neither the job nor the file may say verified.
+    job = engine.rescan(source_tree, [], _options(tmp_path))
+    assert job.verification is VerificationMode.NONE
+    assert all(d.status is FileStatus.COPIED
+               for f in job.files for d in f.destinations)
+
+
 def test_rescan_flags_a_missing_destination(source_tree: Path, tmp_path: Path):
     job = engine.rescan(source_tree, [tmp_path / "never-written"], _options(tmp_path))
-    assert all(d.status is FileStatus.SKIPPED
+    assert all(d.status is FileStatus.FAILED and d.checksum is None
+               and d.error == "missing at destination"
                for f in job.files for d in f.destinations)
+    assert job.verification is VerificationMode.NONE
+    assert job.final_status == "Failed"
 
 
 # ------------------------------------------------------- overlapped read-ahead
@@ -269,7 +299,7 @@ def test_a_reader_that_will_not_close_still_delivers_the_sentinel(tmp_path: Path
                                                                   monkeypatch):
     """REGRESSION. The reader thread owes its consumer an end-of-file sentinel.
     Closing the source runs on the way out, including out of a failure, so a
-    close that raises must not skip it — the consumer would block on get()
+    close that raises must not skip it, the consumer would block on get()
     forever and the copy would hang instead of reporting the real error."""
     import builtins
     import threading
@@ -360,3 +390,29 @@ def test_a_clip_separated_from_its_sidecar_is_a_warning(tmp_path: Path,
 def test_a_clean_offload_says_nothing_about_companions(tmp_path: Path):
     job = engine.run(_card_with_sidecar(tmp_path), _options(tmp_path))
     assert not any("belongs with it" in w for w in job.warnings)
+
+
+def test_manifests_list_skipped_existing_files_that_have_a_hash(source_tree: Path,
+                                                      tmp_path: Path):
+    from offloader import ascmhl
+    from offloader.reports.mhl import write_mhl
+
+    dest = tmp_path / "dest"
+    engine.run(source_tree, _options(tmp_path))
+    job = engine.run(source_tree, _options(tmp_path, skip_existing=True))
+    assert all(d.status is FileStatus.SKIPPED
+               for f in job.files for d in f.destinations)
+
+    # The engine does not hash a skipped file, so give the entries the source
+    # hash a caller that has one would supply. A present file is listed with
+    # it, which is what lets a later verify catch corruption in it.
+    for entry in job.files:
+        entry.checksum = hash_file(entry.source, "xxh3-64")
+
+    text = write_mhl(job, dest / "a.mhl").read_text("utf-8")
+    ascmhl.write_manifest(job, dest)
+    asc = "".join(p.read_text("utf-8") for p in (dest / "ascmhl").glob("*.mhl"))
+    for entry in job.files:
+        name = entry.source.name
+        assert name in text
+        assert name in asc

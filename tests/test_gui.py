@@ -364,7 +364,7 @@ def test_rate_is_windowed_not_a_lifetime_average(monkeypatch):
         item.bytes_done += 100_000_000
         item.record_progress(item.bytes_done)
 
-    lifetime = item.bytes_done / item.elapsed          # 50 MB/s — the old lie
+    lifetime = item.bytes_done / item.elapsed          # 50 MB/s, the old lie
     windowed = item.rate_bytes_per_sec
     assert windowed == pytest.approx(100_000_000, rel=0.05)
     assert windowed > 1.8 * lifetime
@@ -474,3 +474,25 @@ def test_active_summary_promotes_stage_file_and_rate(monkeypatch):
 
     item.state = JobState.PAUSED
     assert queue_view._active_summary(item).startswith("Paused")
+
+
+def test_enqueue_of_a_named_folder_never_queries_the_volume(
+        qapp, controller, source_tree, tmp_path, monkeypatch):
+    """volume_label is a synchronous GetVolumeInformationW; on a network
+    source that freezes the UI thread, so a folder with a name must not ask."""
+    from offloader import volumes
+    from offloader.gui import worker as worker_mod
+
+    calls: list = []
+
+    def spy(path):
+        calls.append(path)
+        return "LABEL"
+
+    monkeypatch.setattr(volumes, "volume_label", spy)
+    monkeypatch.setattr(worker_mod, "volume_label", spy, raising=False)
+    controller._auto_start = False
+    item = controller.enqueue(source_tree, _preset(tmp_path, naming_template="{card}"))
+
+    assert item.name == source_tree.name
+    assert calls == []

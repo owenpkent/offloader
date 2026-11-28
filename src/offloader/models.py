@@ -159,6 +159,17 @@ class Destination:
     modified: float | None = None
     error: str | None = None
 
+    @property
+    def present(self) -> bool:
+        """Whether a file sits at the final path of this destination.
+
+        This is not a claim that the file is verified. Manifests list present
+        files (a skipped existing file included, so a later verify can catch
+        corruption in it) and leave out destinations with no file there.
+        """
+        return self.status in (FileStatus.VERIFIED, FileStatus.COPIED,
+                               FileStatus.SKIPPED)
+
 
 @dataclass
 class FileEntry:
