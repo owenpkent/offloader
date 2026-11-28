@@ -27,6 +27,11 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **An infinite retry wait was never capped.** `Infinity` or `1e999` in
+  presets.json, or a delay times backoff that overflowed, survived the clamp
+  and `time.sleep(inf)` stalled the transfer. Delay and computed wait are now
+  both capped at five minutes; NaN counts as no wait.
+
 - **`report` exited `0` for a job the report called Failed.** It checked only
   failed files, so an unlistable source folder or a skipped link passed. It now
   exits `1` whenever the report's verdict is Failed.
