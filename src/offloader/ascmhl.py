@@ -317,14 +317,17 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
         if destination_index >= len(entry.destinations):
             continue
         destination = entry.destinations[destination_index]
-        if destination.present:
-            digest = destination.checksum or entry.checksum
-        elif destination.status is FileStatus.FAILED:
-            # Failed evidence is kept only when destination bytes were hashed;
-            # the source's hash says nothing about what is at the destination.
-            digest = destination.checksum
+        # A copy that did not arrive (failed or cancelled) is still recorded,
+        # labelled `failed` so verify will not take it as a reference: leaving
+        # it out would make this history read as complete. It carries the
+        # source digest, never the destination's own, which for a failed
+        # verification is the hash of the bad bytes.
+        did_not_arrive = destination.status in (FileStatus.FAILED,
+                                                FileStatus.CANCELLED)
+        if did_not_arrive:
+            digest = entry.checksum
         else:
-            continue
+            digest = destination.checksum or entry.checksum
         if not digest:
             continue
         try:
@@ -333,7 +336,7 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
             continue
 
         key = relative.as_posix()
-        if destination.status is FileStatus.FAILED:
+        if did_not_arrive:
             action = ACTION_FAILED
         elif key in previous:
             action = (ACTION_VERIFIED if previous[key].get(tag) == digest

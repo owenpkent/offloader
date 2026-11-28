@@ -33,9 +33,11 @@ project uses [semantic versioning][semver].
   destination file that is gone as failed ("missing at destination"), and label
   the job's verification Full only when every present destination was hashed.
   `offloader report` exits 1 if any file failed.
-- **Manifests no longer list a destination that holds no copy.** A copy that
-  was cancelled or never placed is left out of the MHL 1.1 and ASC MHL output
-  instead of appearing as if it were there.
+- **A copy that did not arrive can no longer verify from its manifest.** A
+  failed or cancelled copy is still listed, so the manifest never reads as
+  complete, but with the source checksum rather than the destination's own,
+  and ASC MHL labels it `failed` instead of `original`. A later
+  `offloader verify` of that destination fails.
 - **Pause and cancel stay responsive during retry waits.** The back-off between
   attempts no longer sleeps through a pause or cancel request.
 - **`offloader verify` handles unlisted files, junk and glob characters.** Files
