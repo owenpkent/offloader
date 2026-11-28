@@ -46,7 +46,7 @@ def context(source: Path, volume_label: str | None = None,
         user = "unknown"
     return {
         # A source with no folder name is a card offloaded from its root, and
-        # what the operator calls that card is its volume label — "A003", not
+        # what the operator calls that card is its volume label, "A003", not
         # "E". The drive letter stays as the last resort.
         "card": source.name or volume_label or source.anchor.strip("\\/:")
         or "Offload",

@@ -89,7 +89,7 @@ def extract(
     memo: DecoderMemo | None = None,
 ) -> list[Path]:
     """Grab `count` thumbnails. Returns [] if ffmpeg is missing, the file has
-    no video stream, or extraction fails — thumbnails are never load-bearing.
+    no video stream, or extraction fails, thumbnails are never load-bearing.
 
     With a `memo`, a suffix whose every extraction failed is skipped for the
     rest of that memo's lifetime instead of re-spawning ffmpeg per clip."""

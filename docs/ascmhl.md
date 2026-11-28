@@ -57,7 +57,7 @@ answers separate two different failures:
 
 | content | structure | verdict | what happened |
 | --- | --- | --- | --- |
-| matches | matches | `ok` | — |
+| matches | matches | `ok` | n/a |
 | matches | differs | `RENAMED` | every byte is intact; a name changed or a file moved |
 | differs | differs | `CHANGED` | the bytes under this directory are not what was recorded |
 

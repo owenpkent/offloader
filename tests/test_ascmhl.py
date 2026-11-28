@@ -99,7 +99,7 @@ def test_directory_hashes_match_the_reference_implementation():
 
 def test_directory_hashes_is_keyed_by_path_and_agrees_with_the_reference():
     """The verifier recomputes through this entry point, so it has to produce
-    what the writer records — including for the root, which the manifest keeps
+    what the writer records, including for the root, which the manifest keeps
     under `roothash` rather than as a `directoryhash`."""
     hashes = ascmhl.directory_hashes(
         [(Path(name), digest) for name, digest in REF_DIGESTS.items()], "xxh64")
@@ -465,7 +465,7 @@ def _cli_offload(tmp_path: Path, reports: str, extra: list[str] | None = None) -
     """A real offload through the CLI, which is what writes the reports.
 
     The fixtures above call `write_manifest` directly, so the destination they
-    build has no `<name>_Reports` folder in it — which is exactly why nothing
+    build has no `<name>_Reports` folder in it, which is exactly why nothing
     caught the tool's own output being counted as a change to the tree.
     """
     source = tmp_path / "card" / "Clips"
@@ -636,7 +636,7 @@ def test_paperwork_beside_a_manifest_that_never_recorded_it_is_tolerated(
     tmp_path: Path
 ):
     """A history written before the writer recorded its own report folder. The
-    files are still reported as unlisted — that much was always true — but they
+    files are still reported as unlisted, that much was always true, but they
     are not counted as a change to a directory the manifest never covered."""
     job, destination = _offload(tmp_path, dict(PLACEHOLDER_FILES))
     ascmhl.write_manifest(job, destination, when=WHEN,

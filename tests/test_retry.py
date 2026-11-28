@@ -177,7 +177,7 @@ class _FlakyReader:
     """A reader that fails its first N reads, then works.
 
     Stands in for what `open` returns, so it has to carry the parts of a binary
-    file the engine actually uses — `seek` and `close` as well as `read`, since
+    file the engine actually uses, `seek` and `close` as well as `read`, since
     recovering a bad chunk reopens the source and seeks back to it.
     """
 

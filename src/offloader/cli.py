@@ -153,7 +153,7 @@ def _common_options(parser: argparse.ArgumentParser) -> None:
                         choices=sorted(hashers.algorithm_keys()),
                         help="checksum algorithm (default: %(default)s; the "
                              "engine hashes every byte on the copy path, so a "
-                             "slow choice caps copy speed — md5 is ~40x slower "
+                             "slow choice caps copy speed, md5 is ~40x slower "
                              "than the default; see 'offloader info')")
     parser.add_argument("--report", type=_parse_reports, default=DEFAULT_REPORTS,
                         metavar="FMT[,FMT...]",

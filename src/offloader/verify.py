@@ -11,7 +11,7 @@ a bad cable on the way to the archive.
 
 An ASC MHL history records more than file hashes: every directory carries a
 content hash and a structure hash. Those are re-checked here too, because they
-catch what no file hash can — a rename, or a file moved between folders, where
+catch what no file hash can, a rename, or a file moved between folders, where
 every individual file is still perfectly intact.
 """
 
@@ -169,7 +169,7 @@ class VerifyReport:
         if not self.failures and self.directory_failures:
             # Every file matched and the report still did not pass. Listing the
             # file tally first would open "N checked: N ok", which reads as a
-            # pass to anyone scanning — and this is the one verdict where the
+            # pass to anyone scanning, and this is the one verdict where the
             # file hashes agreeing is the point rather than the reassurance.
             return (f"{len(self.directory_failures)} of {len(self.directories)} "
                     f"directory hashes differ; all {self.checked} files match, "
@@ -288,7 +288,7 @@ def verify_manifest(
     unsound: set[str] = set()
 
     def note(path: Path, digest: str | None) -> str | None:
-        """Record what a file hashes to now — a `digest` of `None` meaning it
+        """Record what a file hashes to now, a `digest` of `None` meaning it
         cannot stand as evidence at all. Returns the key it was filed under."""
         if ascmhl_root is None:
             return None

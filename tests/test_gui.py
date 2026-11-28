@@ -364,7 +364,7 @@ def test_rate_is_windowed_not_a_lifetime_average(monkeypatch):
         item.bytes_done += 100_000_000
         item.record_progress(item.bytes_done)
 
-    lifetime = item.bytes_done / item.elapsed          # 50 MB/s — the old lie
+    lifetime = item.bytes_done / item.elapsed          # 50 MB/s, the old lie
     windowed = item.rate_bytes_per_sec
     assert windowed == pytest.approx(100_000_000, rel=0.05)
     assert windowed > 1.8 * lifetime

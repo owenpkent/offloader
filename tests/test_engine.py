@@ -299,7 +299,7 @@ def test_a_reader_that_will_not_close_still_delivers_the_sentinel(tmp_path: Path
                                                                   monkeypatch):
     """REGRESSION. The reader thread owes its consumer an end-of-file sentinel.
     Closing the source runs on the way out, including out of a failure, so a
-    close that raises must not skip it — the consumer would block on get()
+    close that raises must not skip it, the consumer would block on get()
     forever and the copy would hang instead of reporting the real error."""
     import builtins
     import threading

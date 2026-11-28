@@ -123,7 +123,7 @@ on it. `--allow-cache` skips the page-cache eviction — faster, and may verify
 memory rather than the device.
 
 For an ASC MHL history it also recomputes the directory content and structure
-hashes, which is the only check that catches a rename or a moved file — every
+hashes, which is the only check that catches a rename or a moved file, every
 file involved still hashes exactly as recorded. See
 [`docs/ascmhl.md`](docs/ascmhl.md#directory-hashes).
 
@@ -135,14 +135,14 @@ file involved still hashes exactly as recorded. See
 | `source-only` | hashes the source as it is read and the bytes as they are written | corruption in transit |
 | `full` (default) | additionally re-reads each destination file off disk and hashes it | the above, plus bad media and lying write caches |
 
-`full` is the honest one — the only mode that proves what is actually on the
-destination — which is why it is the default. The cost is one extra read of
+`full` is the honest one, the only mode that proves what is actually on the
+destination, which is why it is the default. The cost is one extra read of
 each copy at the destination's own speed: a fast SSD destination adds a few
 percent to the job, a spinning disk can approach doubling it. `source-only`
 is there for the run that is racing a deadline.
 
 `--paranoid` is orthogonal to all three. Every mode above compares against the
-source's checksum, which is computed from whatever the read returned — so a read
+source's checksum, which is computed from whatever the read returned, so a read
 that hands back wrong bytes *without raising* produces a destination that
 faithfully matches a corrupted source and verifies clean everywhere. Reading the
 source a second time is the only thing that sees it. It costs a full extra pass,
@@ -194,7 +194,7 @@ offloader offload \
 ```
 
 Nothing is treated as a clip, ffmpeg is never invoked, and the run does not need
-it installed — including the sidecar and proxy grouping above, which links a
+it installed, including the sidecar and proxy grouping above, which links a
 file to the clip it belongs to by stem and would otherwise announce that
 `capture.xmp` belongs to `capture.h5` on no more evidence than a shared name. What you still get is the whole point of the tool: every byte
 read once and fanned out, both copies verified off disk, a checksum manifest
@@ -226,7 +226,7 @@ Two modes, switched from the header:
 
 ![Simple mode: source, destinations and options on one screen](docs/images/app-simple-mode.png)
 
-A preset is edited in three blocks — what it is, how it copies, what paperwork
+A preset is edited in three blocks, what it is, how it copies, what paperwork
 it leaves:
 
 <img src="docs/images/app-preset-editor.png"

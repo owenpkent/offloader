@@ -335,8 +335,8 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
         """Keep the queue fed so the next read overlaps the current write.
 
         A transient read failure is retried *here*, at the chunk that failed,
-        rather than by restarting the file. Nothing has been hashed yet — the
-        hashers only ever see a chunk once it has been delivered whole — so
+        rather than by restarting the file. Nothing has been hashed yet, the
+        hashers only ever see a chunk once it has been delivered whole, so
         there is no checksum state to unwind, and recovering a bad sector costs
         one 8 MiB re-read instead of a re-read of everything before it. On a
         79 GB clip that is the difference between seconds and a quarter of an
@@ -465,7 +465,7 @@ def _confirm_source(source: Path, expected: str, algorithm: str,
     The gap this closes: a read that returns wrong bytes *without raising*. The
     checksum is computed from whatever was read, so a bad read produces a
     destination that faithfully matches a corrupted source and verifies clean at
-    every level — file hashes, directory hashes, the lot. Nothing but reading
+    every level, file hashes, directory hashes, the lot. Nothing but reading
     twice can see it.
 
     Raises `UnstableRead` on a disagreement rather than choosing a winner: there
@@ -484,7 +484,7 @@ def _confirm_source(source: Path, expected: str, algorithm: str,
                       checkpoint=control.checkpoint if control else None)
     if again != expected:
         raise retry_mod.UnstableRead(
-            f"two reads of {source.name} disagreed ({expected} then {again}) — "
+            f"two reads of {source.name} disagreed ({expected} then {again}), "
             "the source did not return the same bytes twice"
         )
     return evicted
@@ -532,7 +532,7 @@ def _warn_on_split_companions(job: Job) -> None:
         if clip is None or clip.status is FileStatus.FAILED:
             continue
         job.warnings.append(
-            f"{entry.name} did not copy but {clip.name} did — the clip has "
+            f"{entry.name} did not copy but {clip.name} did, the clip has "
             "been separated from a file that belongs with it"
         )
 
@@ -716,7 +716,7 @@ def run(source_root: Path, options: OffloadOptions,
                     job.warnings.append(
                         "could not evict files from the page cache on this "
                         "platform, so the second read may have come from memory "
-                        "rather than the device — --paranoid proved less than "
+                        "rather than the device, --paranoid proved less than "
                         "it appears to"
                     )
                 return result
@@ -735,13 +735,13 @@ def run(source_root: Path, options: OffloadOptions,
                     f"{options.retry.attempts} — the source may be failing")
             if result.recovered_reads:
                 # Recovered without restarting the file, which is why the copy
-                # succeeded at all — but the sectors that needed it are real.
+                # succeeded at all, but the sectors that needed it are real.
                 # Said once per file: a card failing over a contiguous stretch
                 # produces one of these every 8 MiB, and a warning list that
                 # long is one nobody reads to the end.
                 job.warnings.append(
                     f"{source.name}: {_describe_recovery(result.recovered_reads)}"
-                    " — the source may be failing")
+                    ", the source may be failing")
             entry.checksum = src_sum or None
         except JobCancelled:
             _discard(partials)

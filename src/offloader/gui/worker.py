@@ -81,7 +81,7 @@ class QueueItem:
         """Feed the throughput window. Called on every progress event."""
         now = time.monotonic()
         if self._samples and bytes_done < self._samples[-1][1]:
-            # The counter went backwards — a new stage started counting from
+            # The counter went backwards, a new stage started counting from
             # zero. A delta across that boundary would be negative garbage.
             self._samples.clear()
         self._samples.append((now, bytes_done))

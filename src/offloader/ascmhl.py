@@ -155,7 +155,7 @@ def directory_hashes(entries: list[tuple[Path, str]],
     recorded. Only directories holding at least one file appear, which is
     exactly the set the writer emits a `directoryhash` for.
 
-    Pass only hashes that stand as evidence — excluding a failed one is the
+    Pass only hashes that stand as evidence, excluding a failed one is the
     caller's job here, the writer having already done it through the `action`
     it recorded.
     """
@@ -185,7 +185,7 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
     Two entries rather than one because they can differ: `--report-dir` moves
     the PDF and CSV, while thumbnails always land in `<name>_Reports`. A report
     directory outside this copy needs no pattern, and one that *is* the copy
-    cannot have one — ignoring `.` would ignore everything.
+    cannot have one, ignoring `.` would ignore everything.
     """
     root = Path(root)
     patterns = [ASCMHL_DIRNAME]

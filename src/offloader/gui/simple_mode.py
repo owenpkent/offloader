@@ -139,7 +139,7 @@ class SimpleModePanel(QWidget):
 
     def set_queue_busy(self, busy: bool) -> None:
         """Tell the panel whether the queue is already working. Jobs run one
-        at a time, so while one is running the button cannot start anything —
+        at a time, so while one is running the button cannot start anything,
         it enqueues. It should say so, rather than promise an immediate
         offload it cannot deliver."""
         if busy == self._queue_busy:
@@ -166,7 +166,7 @@ class SimpleModePanel(QWidget):
             copies = f"{len(destinations)} cop{'ies' if len(destinations) > 1 else 'y'}"
             ready = f"Ready: {source} → {copies}"
             if self._queue_busy:
-                ready += " — runs after the current job"
+                ready += ", runs after the current job"
             self._hint.setText(ready)
 
     @staticmethod

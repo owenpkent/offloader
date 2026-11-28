@@ -133,7 +133,7 @@ def _usage(root: Path) -> tuple[int, int]:
 
 
 def _windows_roots() -> list[tuple[Path, str]]:
-    """Every drive letter and its type. Cheap — `GetDriveTypeW` reads a flag
+    """Every drive letter and its type. Cheap, `GetDriveTypeW` reads a flag
     the mount manager already holds, it does not touch the volume."""
     import ctypes
 
@@ -152,7 +152,7 @@ def _windows_roots() -> list[tuple[Path, str]]:
 
 
 def _windows_probe(root: Path, drive_type: str) -> Volume | None:
-    """Label, filesystem, usage and card detection for one root — the part
+    """Label, filesystem, usage and card detection for one root, the part
     that actually talks to the device, and for a network share is a synchronous
     SMB round-trip. Runs on a pool thread; error mode is set per-thread so an
     empty card reader cannot pop an "insert a disk" dialog."""
@@ -242,7 +242,7 @@ def probe_volume(root: Path, drive_type: str) -> Volume | None:
 
 def probe_many(roots: list[tuple[Path, str]]) -> list[Volume]:
     """Probe roots concurrently, so a sleeping USB drive or a slow network
-    share costs its own probe rather than delaying every drive after it —
+    share costs its own probe rather than delaying every drive after it,
     serial probing made the panel's refresh wait the *sum* of every
     round-trip; this waits only the slowest."""
     if not roots:
@@ -281,7 +281,7 @@ def volume_label(path: Path) -> str | None:
     """The label of the volume holding `path`, probing only that volume.
 
     Exists for job naming: a card offloaded from its root has no folder name
-    to be named after, and the volume label — A003 — is what the operator
+    to be named after, and the volume label, A003, is what the operator
     calls the card. `find_volume` would answer too, but it probes every
     mounted volume including network shares; this touches one.
     """
