@@ -15,6 +15,7 @@ the root hash, and the C4 in the chain file all reproduce byte for byte.
 from __future__ import annotations
 
 import datetime as _dt
+import glob
 import platform
 import re
 from dataclasses import dataclass, field
@@ -155,7 +156,7 @@ def directory_hashes(entries: list[tuple[Path, str]],
     recorded. Only directories holding at least one file appear, which is
     exactly the set the writer emits a `directoryhash` for.
 
-    Pass only hashes that stand as evidence — excluding a failed one is the
+    Pass only hashes that stand as evidence, excluding a failed one is the
     caller's job here, the writer having already done it through the `action`
     it recorded.
     """
@@ -187,7 +188,7 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
     the first copy (`<name>_Reports`, or `-2` and up when that name was taken
     or is part of the data being copied, in which case it is data). A report
     directory outside this copy needs no pattern, and one that *is* the copy
-    cannot have one — ignoring `.` would ignore everything.
+    cannot have one, ignoring `.` would ignore everything.
     """
     root = Path(root)
     patterns = [ASCMHL_DIRNAME]
@@ -198,7 +199,12 @@ def _default_ignores(job: Job, root: Path, report_dir: Path | None) -> list[str]
             relative = Path(candidate).resolve().relative_to(root.resolve()).as_posix()
         except (ValueError, OSError):
             continue
-        if relative not in (".", "") and relative not in patterns:
+        if relative in (".", ""):
+            continue
+        # Entries are glob patterns, and a folder called `Day [1]` would read
+        # as a character class; escape so the name matches itself.
+        relative = glob.escape(relative)
+        if relative not in patterns:
             patterns.append(relative)
     return patterns
 
