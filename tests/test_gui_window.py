@@ -238,3 +238,31 @@ def test_environment_summary_reports_missing_tools(window, monkeypatch):
     monkeypatch.setattr(mw.thumbs, "ffmpeg_path", lambda: None)
     summary = window._environment_summary()
     assert "ffprobe" in summary and "ffmpeg" in summary
+
+
+# ------------------------------------------------------------- completion
+
+
+def test_report_failures_and_warnings_are_shown_together(window, prompts,
+                                                        monkeypatch):
+    """A job whose reports failed used to show only the report failures, so a
+    warning (a BRAW clip missing its moov atom) was hidden at the moment the
+    card was still in hand."""
+    from types import SimpleNamespace
+
+    from offloader.gui.worker import JobState
+    from offloader.models import Job, VerificationMode
+
+    job = Job(name="A001", source_root=Path("src"), destination_roots=[Path("d")],
+              verification=VerificationMode.FULL)
+    job.report_failures.append("JobReport.pdf: disk full")
+    job.warnings.append("A001_C002.braw has no moov atom")
+    item = SimpleNamespace(identifier=1, name="A001", state=JobState.DONE, job=job)
+    monkeypatch.setattr(window.controller, "find", lambda _id: item)
+
+    window._on_job_finished(1)
+
+    shown = [text for kind, text in prompts.seen if kind == "warning"]
+    assert len(shown) == 1
+    assert "JobReport.pdf: disk full" in shown[0]
+    assert "no moov atom" in shown[0]

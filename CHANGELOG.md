@@ -69,7 +69,8 @@ project uses [semantic versioning][semver].
 - **Report failures disappeared into a Verified verdict.** The GUI swallowed
   them and the CLI exited `0`. Failures are recorded on the job
   (`report_failures`), the status reads `Verified, reports failed`, the GUI
-  lists them on completion and the CLI exits `5`.
+  lists them on completion, together with the job's warnings in the same
+  dialog so neither hides the other, and the CLI exits `5`.
 - **A different card with the same folder layout replaced verified files.** A
   finished copy no longer replaces an existing file whose content differs: that
   file fails with the reason and the existing copy is kept. Identical content is
