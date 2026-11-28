@@ -12,7 +12,7 @@ import shutil
 import string
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 #: Directory names that only camera firmware creates. Kept deliberately narrow:
 #: broader guesses like "misc" or a vendor name match ordinary NAS folders and
@@ -133,7 +133,7 @@ def _usage(root: Path) -> tuple[int, int]:
 
 
 def _windows_roots() -> list[tuple[Path, str]]:
-    """Every drive letter and its type. Cheap — `GetDriveTypeW` reads a flag
+    """Every drive letter and its type. Cheap, `GetDriveTypeW` reads a flag
     the mount manager already holds, it does not touch the volume."""
     import ctypes
 
@@ -152,7 +152,7 @@ def _windows_roots() -> list[tuple[Path, str]]:
 
 
 def _windows_probe(root: Path, drive_type: str) -> Volume | None:
-    """Label, filesystem, usage and card detection for one root — the part
+    """Label, filesystem, usage and card detection for one root, the part
     that actually talks to the device, and for a network share is a synchronous
     SMB round-trip. Runs on a pool thread; error mode is set per-thread so an
     empty card reader cannot pop an "insert a disk" dialog."""
@@ -242,7 +242,7 @@ def probe_volume(root: Path, drive_type: str) -> Volume | None:
 
 def probe_many(roots: list[tuple[Path, str]]) -> list[Volume]:
     """Probe roots concurrently, so a sleeping USB drive or a slow network
-    share costs its own probe rather than delaying every drive after it —
+    share costs its own probe rather than delaying every drive after it,
     serial probing made the panel's refresh wait the *sum* of every
     round-trip; this waits only the slowest."""
     if not roots:
@@ -281,7 +281,7 @@ def volume_label(path: Path) -> str | None:
     """The label of the volume holding `path`, probing only that volume.
 
     Exists for job naming: a card offloaded from its root has no folder name
-    to be named after, and the volume label — A003 — is what the operator
+    to be named after, and the volume label, A003, is what the operator
     calls the card. `find_volume` would answer too, but it probes every
     mounted volume including network shares; this touches one.
     """
@@ -290,12 +290,35 @@ def volume_label(path: Path) -> str | None:
     import ctypes
 
     kernel32 = ctypes.windll.kernel32
-    buffer = ctypes.create_unicode_buffer(261)
-    ok = kernel32.GetVolumeInformationW(
-        ctypes.c_wchar_p(Path(path).anchor or str(path)), buffer, 261,
-        None, None, None, None, 0,
-    )
-    return (buffer.value or None) if ok else None
+    # Per-thread error mode, as in `_windows_probe`: an empty card reader must
+    # not pop an "insert a disk" dialog from whichever thread asks.
+    previous = ctypes.c_uint(0)
+    kernel32.SetThreadErrorMode(0x0001 | 0x0002, ctypes.byref(previous))
+    try:
+        buffer = ctypes.create_unicode_buffer(261)
+        ok = kernel32.GetVolumeInformationW(
+            ctypes.c_wchar_p(Path(path).anchor or str(path)), buffer, 261,
+            None, None, None, None, 0,
+        )
+        return (buffer.value or None) if ok else None
+    finally:
+        kernel32.SetThreadErrorMode(previous.value, None)
+
+
+def default_source_name(source: Path) -> str | None:
+    """A cheap name for a source, safe to call on the UI thread.
+
+    A folder is named after itself. Only a drive root has no name, and only a
+    local one is worth a `volume_label` query. A UNC share root (`\\\\srv\\share`)
+    would make that query an SMB round-trip that freezes the window, so it is
+    named after the share instead."""
+    source = Path(source)
+    if source.name:
+        return source.name
+    anchor = str(PureWindowsPath(source).anchor)
+    if anchor.startswith("\\\\"):
+        return anchor.rstrip("\\").rsplit("\\", 1)[-1] or None
+    return volume_label(source)
 
 
 def find_volume(path: Path) -> Volume | None:
