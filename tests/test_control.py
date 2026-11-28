@@ -768,3 +768,49 @@ def test_cancel_during_the_existing_file_check_records_the_missing_copy(
     assert (first / "clip.mov").exists()
     assert existing.read_bytes() == original
     assert not list(tmp_path.rglob("*.offloader-partial"))
+
+
+def test_a_cancelled_destination_never_verifies_from_its_manifests(
+    tmp_path: Path,
+):
+    """The cancelled copy was discarded. Its manifests must still list the
+    file, or they read as complete and verify passes a destination missing a
+    clip, and ASC MHL must label it failed rather than as an original hash.
+    Verifying the cancelled destination fails; the completed one passes."""
+    from offloader import ascmhl, verify
+    from offloader.reports.mhl import write_mhl
+
+    card = _one_file_card(tmp_path)
+    first, second = tmp_path / "d1", tmp_path / "d2"
+    control = engine.JobControl()
+    verifies: list[str] = []
+
+    def progress(event: engine.ProgressEvent) -> None:
+        if event.stage == "verify":
+            verifies.append(event.file_name)
+            if len(verifies) == 2:
+                control.cancel()
+
+    job = engine.run(
+        card, _options(tmp_path, destinations=[first, second],
+                       verification=VerificationMode.FULL),
+        progress, control)
+    assert job.files[0].destinations[1].status is FileStatus.CANCELLED
+    assert not (second / "clip.mov").exists()
+
+    mhl_a = write_mhl(job, first / "a.mhl", destination_index=0)
+    mhl_b = write_mhl(job, second / "b.mhl", destination_index=1)
+    assert "clip.mov" in mhl_b.read_text("utf-8")
+    assert verify.verify_manifest(mhl_a).passed
+    assert not verify.verify_manifest(mhl_b).passed
+
+    ascmhl.write_manifest(job, first, destination_index=0)
+    ascmhl.write_manifest(job, second, destination_index=1)
+    asc_b = "".join(p.read_text("utf-8") for p in (second / "ascmhl").glob("*.mhl"))
+    assert "clip.mov" in asc_b
+    assert 'action="failed"' in asc_b
+    assert 'action="original"' not in asc_b
+    for manifest in (first / "ascmhl").glob("*.mhl"):
+        assert verify.verify_manifest(manifest).passed
+    for manifest in (second / "ascmhl").glob("*.mhl"):
+        assert not verify.verify_manifest(manifest).passed

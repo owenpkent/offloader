@@ -59,6 +59,15 @@ def test_report_command_does_not_copy(source_tree: Path, tmp_path: Path):
     assert not (tmp_path / "dest").exists()
 
 
+def test_report_command_fails_when_a_destination_file_is_missing(
+        source_tree: Path, tmp_path: Path):
+    assert cli.main([
+        "report", "--source", str(source_tree),
+        "--dest", str(tmp_path / "never-written"),
+        "--report-dir", str(tmp_path / "paperwork"), "--no-probe", "--quiet",
+    ]) == 1
+
+
 def test_unknown_report_format_is_rejected(source_tree: Path, tmp_path: Path):
     with pytest.raises(SystemExit):
         cli.main([

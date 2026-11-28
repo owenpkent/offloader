@@ -50,7 +50,7 @@ _TRANSIENT_WINERROR = {
 class UnstableRead(OSError):
     """Two reads of the same bytes disagreed.
 
-    The operating system reported no error at all — this is only visible to a
+    The operating system reported no error at all, this is only visible to a
     caller that read twice and compared. It is still the marginal-media signal,
     and deserves the same second attempt, so it is transient by construction.
     """
