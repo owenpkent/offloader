@@ -30,10 +30,16 @@ takes priority over features, throughput, and presentation.
 
 ## Working with Owen
 
-- Minimize typing and manual effort. Complete authorized, reversible work
-  without repeatedly asking for confirmation. Ask only when a decision
-  materially changes the result; prefer clickable choices when available.
-- Keep replies concise. Never use em dashes in written output.
+- Owen is a wheelchair user and works mouse-first; typing costs real effort
+  and the pointer is cheap. Minimize typing and manual effort. Complete
+  authorized, reversible work without repeatedly asking for confirmation.
+- Ask only when the answer changes the outcome. Then end the turn with 2 to 4
+  lettered options (A/B/C) and mark the one you recommend, so he can answer
+  with one character. Prefer clickable choices when available. Never end on
+  an open question that needs typed prose.
+- Keep replies short. Never use em dashes in written output.
+- His prompts are often dictated, so names may be mistranscribed. Check a
+  plausible proper noun against the repo before treating it as something new.
 - Put text intended for copying into fenced code blocks, one per paste target,
   with labels and commentary outside the block.
 - Use `rg` for content searches and `rg --files` for file discovery. Do not
