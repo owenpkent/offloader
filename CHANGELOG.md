@@ -27,6 +27,22 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **`offloader report` and `engine.rescan` now read the destination back.**
+  They used to mark every present file Verified without hashing it. They now
+  hash the destination bytes and mark a copy Verified only on a match, record a
+  destination file that is gone as failed ("missing at destination"), and label
+  the job's verification Full only when every present destination was hashed.
+  `offloader report` exits 1 if any file failed.
+- **Manifests no longer list a destination that holds no copy.** A copy that
+  was cancelled or never placed is left out of the MHL 1.1 and ASC MHL output
+  instead of appearing as if it were there.
+- **Pause and cancel stay responsive during retry waits.** The back-off between
+  attempts no longer sleeps through a pause or cancel request.
+- **`offloader verify` handles unlisted files, junk and glob characters.** Files
+  the manifest does not list are reported as unlisted (informational, not a
+  failure) and are not hashed. OS junk files (`.DS_Store`, `._*`, `Thumbs.db`)
+  are ignored, and a job name containing `*`, `?` or `[` is recorded as an
+  escaped ignore pattern rather than matching unrelated files.
 - **A cancel during a second destination's reread left the file reading as
   Verified.** Only the destinations already promoted were recorded, and a
   file's status is its weakest recorded copy, so the copy that was never made
@@ -143,9 +159,9 @@ project uses [semantic versioning][semver].
   Content matching while structure does not is reported as `RENAMED`, which is a
   much stronger statement than the "not in manifest" line it used to produce.
 
-  Verifying this way means hashing files the manifest does not list, that is
-  what proves a rename is only a rename, while honouring the manifest's own
-  `ignore` patterns. Directory hashes that a failed file already accounts for
+  Directory hashes are recomputed over the files the manifest lists, honouring
+  its own `ignore` patterns; files it does not list are never hashed. Directory
+  hashes that a failed file already accounts for
   say so rather than repeating themselves up to the root.
 
   A manifest now records where the job's reports went, alongside `ascmhl`. They

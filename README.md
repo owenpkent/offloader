@@ -344,7 +344,11 @@ write_pdf(job, Path("D:/video/A001/A001_Reports/JobReport.pdf"))
 
 `engine.run` returns a `Job`, which is the single input every report writer
 takes. `engine.rescan` builds the same structure from an existing tree, which is
-what makes the report layer testable without moving bytes.
+what makes the report layer testable without moving bytes. A rescan reads the
+destination back: it hashes the bytes, marks a copy Verified only on a match,
+records a missing file as failed ("missing at destination"), and labels the job
+Full verification only when every present destination was hashed.
+`offloader report` exits 1 if any file failed.
 
 ## Development
 

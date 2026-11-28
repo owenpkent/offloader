@@ -173,6 +173,9 @@ failed and silently fell back to absolute paths. Now `os.path.relpath` is used,
 so entries look like `../Clips/A001_C001.mov` and the manifest works wherever the
 tree is mounted.
 
+A manifest lists only destinations that hold a copy. One whose copy was
+cancelled or never placed is left out rather than recorded as present.
+
 A manifest is also written **per destination**. One that lives only with the
 first copy cannot re-verify the second — and the second copy is the one that
 exists precisely so it can be checked independently.
@@ -228,6 +231,9 @@ sought back to the offset, because a reader that dropped off the bus needs its
 handle re-established. Once a chunk has had every attempt the policy allows, the
 file is not started again from the top: that would only repeat the same attempts
 against the same fault.
+
+Pause and cancel are honoured during retry waits, not only between attempts,
+so a stalled card cannot hold a cancel for the length of the back-off.
 
 A failed *write* does restart the whole file, because a write that fails
 part-way leaves the destination at a length the copy loop does not know. The
