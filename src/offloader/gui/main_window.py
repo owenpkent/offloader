@@ -292,7 +292,8 @@ class MainWindow(QMainWindow):
         except OSError:
             return True
 
-        previous = self.controller.history.find(signature)
+        previous = self.controller.history.find(
+            signature, history.legacy_fingerprint(paths, Path(source)))
         if not previous:
             return True
 

@@ -319,12 +319,13 @@ known.
   a rerun (a false alarm, in the safe direction).
 - **Concurrent instances.** One app instance serialises its queue. Two instances
   pointed at the same destination are not coordinated.
-- **Duplicate detection for cards offloaded before this version.** The
-  fingerprint now includes the source's name as well as its listing, so entries
-  recorded earlier no longer match and their cards will not raise the
-  "already offloaded" warning. It fails in the safe direction, since a missing
-  warning is a wasted hour rather than lost footage, and each card re-records
-  correctly the next time it is pulled.
+- **Duplicate detection is a heuristic.** The fingerprint is the source's
+  folder name plus its file listing (paths and sizes, never contents), so a
+  reformatted card that lists identically still matches, and a drive root such
+  as `E:` has no name to add. An empty listing has no fingerprint and never
+  matches. Entries saved by earlier versions (listing only) are still matched,
+  and the history file is not rewritten. A missing warning costs an hour, not
+  footage.
 - **A source that changes while it is being read.** The checksum is of the
   bytes that were read, so a file modified mid-copy, or swapped between a
   retry's close and reopen, produces a destination that faithfully matches

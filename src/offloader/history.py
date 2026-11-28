@@ -21,21 +21,11 @@ from .models import Job
 HISTORY_FILE = "history.json"
 MAX_ENTRIES = 500
 
+#: Job statuses that mean the copies themselves succeeded.
+_COPIED_STATUSES = frozenset({"Verified", "Copied"})
 
-def fingerprint(paths: Sequence[Path], root: Path) -> str:
-    """A stable digest of a source tree's shape.
 
-    Two cards with the same relative paths and sizes are, for practical
-    purposes, the same offload. Contents are deliberately not read: this has to
-    be fast enough to run the moment a card is mounted.
-    """
-    digest = hashlib.sha1()
-    root = Path(root)
-    # Seed with the source's own name. Without it the listing is the only
-    # input, so every empty card hashes to the SHA-1 of nothing and two
-    # unrelated blank volumes look like the same prior offload.
-    digest.update(root.name.encode("utf-8", "replace"))
-    digest.update(b"\n")
+def _listing(paths: Sequence[Path], root: Path) -> list[str]:
     entries = []
     for path in paths:
         try:
@@ -47,10 +37,49 @@ def fingerprint(paths: Sequence[Path], root: Path) -> str:
         except OSError:
             size = -1
         entries.append(f"{relative}:{size}")
-    for item in sorted(entries):
+    return sorted(entries)
+
+
+def _digest(listing: list[str], seed: str | None) -> str:
+    digest = hashlib.sha1()
+    if seed is not None:
+        digest.update(seed.encode("utf-8", "replace"))
+        digest.update(b"\n")
+    for item in listing:
         digest.update(item.encode("utf-8", "replace"))
         digest.update(b"\n")
     return digest.hexdigest()
+
+
+def fingerprint(paths: Sequence[Path], root: Path) -> str:
+    """A stable digest of a source tree's shape.
+
+    Two cards with the same relative paths and sizes are, for practical
+    purposes, the same offload. Contents are deliberately not read: this has to
+    be fast enough to run the moment a card is mounted.
+
+    Seeded with the source's own folder name, so two cards that happen to list
+    alike but are called differently stay apart. A drive root such as E: has no
+    name, so there the seed adds nothing. An empty listing has no
+    fingerprint at all (an empty string, which `History.find` never matches):
+    every empty card would otherwise share one digest, and two unrelated blank
+    volumes would look like the same prior offload.
+    """
+    listing = _listing(paths, Path(root))
+    if not listing:
+        return ""
+    return _digest(listing, Path(root).name)
+
+
+def legacy_fingerprint(paths: Sequence[Path], root: Path) -> str:
+    """The digest earlier versions recorded: the listing alone, no seed.
+
+    History entries saved before the seed was added carry this form. `find`
+    accepts it alongside the current one so a card already offloaded still
+    raises the warning. The history file is never rewritten to migrate it.
+    """
+    listing = _listing(paths, Path(root))
+    return _digest(listing, None) if listing else ""
 
 
 @dataclass
@@ -170,16 +199,22 @@ class History:
         self.save()
         return entry
 
-    def find(self, source_fingerprint: str) -> list[HistoryEntry]:
+    def find(self, source_fingerprint: str,
+             *alternates: str) -> list[HistoryEntry]:
         """Previous offloads of an identical-looking source.
 
-        Only successful ones count — a cancelled or failed attempt is a reason
+        `alternates` are other fingerprints of the same source, such as
+        `legacy_fingerprint`, for entries saved by an earlier version. An
+        empty fingerprint (an empty listing) matches nothing.
+
+        Only successful ones count: a cancelled or failed attempt is a reason
         to run again, not a reason to warn.
         """
+        wanted = {f for f in (source_fingerprint, *alternates) if f}
         return [
             entry for entry in self.entries
-            if entry.fingerprint == source_fingerprint
-            and entry.status in ("Verified", "Copied")
+            if entry.fingerprint in wanted
+            and entry.status in _COPIED_STATUSES
         ]
 
     def used_names(self) -> Iterable[str]:

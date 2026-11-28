@@ -27,6 +27,12 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **The duplicate-card warning stopped matching cards offloaded before.** The
+  fingerprint is seeded with the source's folder name (and adds nothing for a
+  drive root, where cards mount). Entries saved by earlier versions are now
+  matched too, through their legacy fingerprint, without rewriting the history
+  file. An empty listing has no fingerprint and never matches a prior offload.
+
 - **`verify` passed a destination whose offload had failed a file.** The
   manifest listed only the files that copied, so a clip that failed was simply
   absent and `verify` said "VERIFIED - safe to erase the source". MHL and ASC
