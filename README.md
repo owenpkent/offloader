@@ -103,7 +103,7 @@ offloader verify D:\video\080426\A001
 | `--flat` | do not recreate the source folder structure |
 | `--skip-existing` | skip files already present at matching size |
 | `--paranoid` | read each source file twice and compare (offload only) |
-| `--retries N` | attempts per failing read on a transient error (default 3, 1 disables) |
+| `--retries N` | attempts on a transient error, for a failing read, a whole-file retry after a failed write, and a verify reread (default 3, 1 disables) |
 | `--retry-wait SECONDS` | pause before the first retry, backing off after (default 2) |
 | `--no-probe` | skip ffprobe metadata and thumbnails |
 | `--quiet` | suppress progress |
@@ -217,8 +217,9 @@ What Offloader does that robocopy cannot:
 
 - **Verification.** robocopy has no integrity checking (`/V` is verbose
   logging, not verification): it trusts the OS write path. Offloader checksums
-  every byte as it is read and, with `--verify full`, evicts the page cache and
-  reads each copy back off the platter. A flaky USB bridge or failing cable
+  every byte as it is read and, with `--verify full`, rereads each copy after
+  evicting the page cache (see [`docs/data-safety.md`](docs/data-safety.md) for
+  the limits). A flaky USB bridge or failing cable
   that corrupts data in transit passes robocopy and fails Offloader.
 - **Manifests.** CSV, MHL and ASC MHL are written beside every copy, so anyone
   can re-verify the tree months later without the source. robocopy leaves
@@ -244,8 +245,8 @@ recorded under "Not planned" in [`ROADMAP.md`](ROADMAP.md)):
 So the rule of thumb: replication or sync on trusted hardware, use robocopy. A
 one-way transfer of data you cannot get back, use Offloader. (Using robocopy
 *inside* Offloader as the copy loop was measured and rejected: it copies faster
-but emits no checksums, so the verified workflow it implies costs two extra
-passes over the data. See [`docs/performance.md`](docs/performance.md).)
+but emits no checksums, so the verified workflow it implies costs one extra
+read of the source compared with `--verify full`. See [`docs/performance.md`](docs/performance.md).)
 
 ## The desktop app
 
