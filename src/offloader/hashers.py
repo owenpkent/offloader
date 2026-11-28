@@ -31,8 +31,8 @@ class Algorithm:
     #: What choosing this costs, shown wherever the algorithm is picked. The
     #: ratios are single-thread throughput against XXHash3-64, measured with
     #: 8 MiB blocks; exact numbers vary by CPU, the ordering does not. They
-    #: matter because the engine hashes every byte once per stream — source
-    #: plus each destination — on the copy path, so a slow hash is a ceiling
+    #: matter because the engine hashes every byte once per stream, source
+    #: plus each destination, on the copy path, so a slow hash is a ceiling
     #: on copy speed, not an afterthought.
     speed: str = ""
 
@@ -41,8 +41,8 @@ class Algorithm:
 
     @property
     def picker_label(self) -> str:
-        """Label with the cost attached, e.g. "MD5 — ~40x slower"."""
-        return f"{self.label} — {self.speed}" if self.speed else self.label
+        """Label with the cost attached, e.g. "MD5, ~40x slower"."""
+        return f"{self.label} ({self.speed})" if self.speed else self.label
 
 
 #: Base58 alphabet used by C4 (SMPTE ST 2114) — no 0, O, I or l.

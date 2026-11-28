@@ -166,6 +166,32 @@ class JobControl:
         if self._cancelled.is_set():
             raise JobCancelled()
 
+    def sleep(self, seconds: float) -> None:
+        """Wait `seconds`, but stay responsive: raise `JobCancelled` as soon
+        as the job is cancelled, and hold (without the clock stopping) while
+        paused. Used for retry waits, which can be tens of seconds long.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            self.checkpoint()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self._cancelled.wait(min(remaining, 0.1))
+
+
+def _warn_dead_decoders(job: Job, memo: thumbs.DecoderMemo) -> None:
+    """Say so when thumbnails for a suffix were switched off mid-job, so a
+    contact sheet with missing pictures is explained rather than silent."""
+    for suffix in memo.pop_tripped():
+        job.warnings.append(
+            f"Thumbnails skipped for the rest of this job: no frames could be "
+            f"extracted from {suffix} files")
+
+def _sleeper(control: JobControl | None) -> Callable[[float], None]:
+    """The sleep function retry waits should use for this job."""
+    return control.sleep if control is not None else time.sleep
+
 
 @dataclass
 class ProgressEvent:
@@ -357,8 +383,8 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
         """Keep the queue fed so the next read overlaps the current write.
 
         A transient read failure is retried *here*, at the chunk that failed,
-        rather than by restarting the file. Nothing has been hashed yet — the
-        hashers only ever see a chunk once it has been delivered whole — so
+        rather than by restarting the file. Nothing has been hashed yet, the
+        hashers only ever see a chunk once it has been delivered whole, so
         there is no checksum state to unwind, and recovering a bad sector costs
         one 8 MiB re-read instead of a re-read of everything before it. On a
         79 GB clip that is the difference between seconds and a quarter of an
@@ -415,7 +441,8 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
                         last_byte[0] = max(last_byte[0], time.monotonic())
                 try:
                     chunk, attempts = retry_mod.call(read_one, retry,
-                                                     before_retry=recover)
+                                                     before_retry=recover,
+                                                     sleep=_sleeper(control))
                 except OSError as exc:
                     if retry.enabled and retry_mod.is_transient(exc):
                         raise retry_mod.Exhausted(
@@ -537,7 +564,7 @@ def _confirm_source(source: Path, expected: str, algorithm: str,
     The gap this closes: a read that returns wrong bytes *without raising*. The
     checksum is computed from whatever was read, so a bad read produces a
     destination that faithfully matches a corrupted source and verifies clean at
-    every level — file hashes, directory hashes, the lot. Nothing but reading
+    every level, file hashes, directory hashes, the lot. Nothing but reading
     twice can see it.
 
     Raises `UnstableRead` on a disagreement rather than choosing a winner: there
@@ -556,7 +583,7 @@ def _confirm_source(source: Path, expected: str, algorithm: str,
                       checkpoint=control.checkpoint if control else None)
     if again != expected:
         raise retry_mod.UnstableRead(
-            f"two reads of {source.name} disagreed ({expected} then {again}) — "
+            f"two reads of {source.name} disagreed ({expected} then {again}), "
             "the source did not return the same bytes twice"
         )
     return evicted
@@ -604,7 +631,7 @@ def _warn_on_split_companions(job: Job) -> None:
         if clip is None or clip.status is FileStatus.FAILED:
             continue
         job.warnings.append(
-            f"{entry.name} did not copy but {clip.name} did — the clip has "
+            f"{entry.name} did not copy but {clip.name} did, the clip has "
             "been separated from a file that belongs with it"
         )
 
@@ -811,7 +838,7 @@ def run(source_root: Path, options: OffloadOptions,
                     job.warnings.append(
                         "could not evict files from the page cache on this "
                         "platform, so the second read may have come from memory "
-                        "rather than the device — --paranoid proved less than "
+                        "rather than the device, --paranoid proved less than "
                         "it appears to"
                     )
                 return result
@@ -819,6 +846,7 @@ def run(source_root: Path, options: OffloadOptions,
             result, used = retry_mod.call(
                 copy_once, options.retry,
                 on_retry=note_retry, before_retry=rewind,
+                sleep=_sleeper(control),
             )
             src_sum, dst_sums = result.source_checksum, result.destination_checksums
             if used > 1:
@@ -836,13 +864,13 @@ def run(source_root: Path, options: OffloadOptions,
                     f"no bytes arriving — a link that dropped, not slow media")
             if result.recovered_reads:
                 # Recovered without restarting the file, which is why the copy
-                # succeeded at all — but the sectors that needed it are real.
+                # succeeded at all, but the sectors that needed it are real.
                 # Said once per file: a card failing over a contiguous stretch
                 # produces one of these every 8 MiB, and a warning list that
                 # long is one nobody reads to the end.
                 job.warnings.append(
                     f"{source.name}: {_describe_recovery(result.recovered_reads)}"
-                    " — the source may be failing")
+                    ", the source may be failing")
             entry.checksum = src_sum or None
         except JobCancelled:
             _discard(partials)
@@ -899,6 +927,7 @@ def run(source_root: Path, options: OffloadOptions,
                                 p, options.algorithm,
                                 checkpoint=control.checkpoint if control else None),
                             options.retry,
+                            sleep=_sleeper(control),
                         )
                         if verify_attempts > 1:
                             job.warnings.append(
@@ -1014,6 +1043,7 @@ def run(source_root: Path, options: OffloadOptions,
                     picture, entry.media, thumb_dir, options.thumbnail_count,
                     memo=thumb_memo,
                 )
+                _warn_dead_decoders(job, thumb_memo)
 
         job.files.append(entry)
 
@@ -1026,6 +1056,13 @@ def run(source_root: Path, options: OffloadOptions,
     _warn_on_split_companions(job)
     job.notes = "; ".join(counters.errors)
     return job
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def rescan(source_root: Path, destination_roots: Sequence[Path],
@@ -1067,6 +1104,9 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
     belongs_to = (companions.group(files) if options.profile.probes_media
                   else {})
     owns = _invert_companions(belongs_to)
+    all_hashed = True
+    hashed_any = False
+    evict_noted = False
 
     for index, source in enumerate(files):
         stat = source.stat()
@@ -1091,15 +1131,44 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
 
         for root in job.destination_roots:
             target = _destination_for(source, source_root, root, options.preserve_structure)
-            exists = target.exists()
+            if not target.exists():
+                # SKIPPED means a file is present and left alone, so a missing
+                # one is a failure, not a skip. It carries no checksum, which
+                # keeps it out of the manifests.
+                entry.destinations.append(
+                    Destination(root=root, path=target,
+                                status=FileStatus.FAILED,
+                                error="missing at destination"))
+                continue
+            status, checksum = FileStatus.COPIED, None
+            if entry.checksum and not _same_file(source, target):
+                # "Verified" is only said of bytes actually read back, so the
+                # destination is hashed here rather than assumed from existing.
+                evicted = integrity.evict_from_cache(target)
+                if not evicted and not evict_noted:
+                    evict_noted = True
+                    job.warnings.append(
+                        "could not evict files from the page cache on this "
+                        "platform, so the destination may have been read from "
+                        "memory rather than the device"
+                    )
+                try:
+                    checksum = hash_file(target, options.algorithm)
+                    hashed_any = True
+                    status = (FileStatus.VERIFIED if checksum == entry.checksum
+                              else FileStatus.FAILED)
+                except OSError:
+                    status = FileStatus.FAILED
+            if status is not FileStatus.VERIFIED and status is not FileStatus.FAILED:
+                all_hashed = False
             entry.destinations.append(
                 Destination(
                     root=root,
                     path=target,
-                    status=FileStatus.VERIFIED if exists else FileStatus.SKIPPED,
-                    checksum=entry.checksum if exists else None,
-                    created=entry.created if exists else None,
-                    modified=entry.modified if exists else None,
+                    status=status,
+                    checksum=checksum,
+                    created=entry.created,
+                    modified=entry.modified,
                 )
             )
 
@@ -1110,7 +1179,13 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                     source, entry.media, thumb_dir, options.thumbnail_count,
                     memo=thumb_memo,
                 )
+                _warn_dead_decoders(job, thumb_memo)
         job.files.append(entry)
 
+    # Claim a verification level only for work this call did. Anything that
+    # was not read back (no hash algorithm, or the source standing in as its
+    # own destination) leaves the job at NONE.
+    job.verification = (VerificationMode.FULL if all_hashed and hashed_any
+                        else VerificationMode.NONE)
     job.finished = _dt.datetime.now()
     return job

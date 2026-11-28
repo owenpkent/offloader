@@ -66,10 +66,10 @@ def _throughput(item: QueueItem) -> str:
 def _active_summary(item: QueueItem) -> str:
     """The running job in one line: what, on which file, how fast."""
     if item.state is JobState.PAUSED:
-        return f"Paused — {item.name} at {item.fraction * 100:.0f}%"
+        return f"Paused: {item.name} at {item.fraction * 100:.0f}%"
     verb = STAGE_VERBS.get(item.stage, item.stage.capitalize() or "Running")
     text = f"{verb} {item.current_file}" if item.current_file else verb
-    text += f" — {item.fraction * 100:.0f}%"
+    text += f", {item.fraction * 100:.0f}%"
     rate = _throughput(item)
     if rate:
         text += f" · {rate}"
@@ -169,7 +169,7 @@ class ProgressDelegate(QStyledItemDelegate):
     The colours are chosen against both grounds the cell can have: on the
     normal row the old accent-on-near-black bar read fine, but the running row
     is auto-selected, and an accent bar on the accent selection colour was
-    invisible — the operator's own job was the one row without a readable bar.
+    invisible, the operator's own job was the one row without a readable bar.
     """
 
     TEXT_WIDTH = 40
@@ -253,8 +253,8 @@ class QueuePanel(QWidget):
         header.setSectionResizeMode(4, QHeaderView.Fixed)
         header.resizeSection(4, 170)
         # Fixed, not ResizeToContents: the rate string changes width on every
-        # update, and letting it drive the layout shoved the column — the one
-        # being read — around as values grew and shrank.
+        # update, and letting it drive the layout shoved the column, the one
+        # being read, around as values grew and shrank.
         header.setSectionResizeMode(COL_THROUGHPUT, QHeaderView.Fixed)
         header.resizeSection(COL_THROUGHPUT, 190)
 
