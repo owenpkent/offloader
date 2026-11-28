@@ -15,7 +15,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .. import PRODUCT_NAME, __version__
-from ..models import Job
+from ..models import FileStatus, Job
 
 _MHL_VERSION = "1.1"
 
@@ -92,9 +92,17 @@ def write_mhl(job: Job, path: Path, *, destination_index: int = 0, **_options) -
     for entry in job.files:
         if destination_index < len(entry.destinations):
             destination = entry.destinations[destination_index]
-            if not destination.present:
-                continue
-            file_path, checksum = destination.path, destination.checksum or entry.checksum
+            file_path = destination.path
+            if destination.status in (FileStatus.FAILED, FileStatus.CANCELLED):
+                # Listed, never left out: a manifest that omits a copy that did
+                # not arrive reads as complete, and verify would then pass a
+                # destination missing a clip. The source checksum is used, never
+                # the destination's own, which for a failed verification is the
+                # hash of the bad bytes; verify then finds the file missing or
+                # different.
+                checksum = entry.checksum
+            else:
+                checksum = destination.checksum or entry.checksum
         else:
             file_path, checksum = entry.source, entry.checksum
         if not checksum:
