@@ -627,7 +627,7 @@ ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-954 tests at 87% line coverage. They cover formatting against the reference's
+988 tests at 87% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
@@ -672,6 +672,10 @@ rather than over a handful of fixtures, each aimed at a different layer:
   cancel stays final, claiming the control path never overwrites a file that
   is not a control word, and a damaged history field costs that field, not
   the record and its duplicate-card warning.
+
+The byte-level properties also replay a committed seed corpus
+(`tests/fuzz_corpus/`) on every run, including the input behind every bug the
+fuzzers have found, so those stay fixed without `--fuzz`.
 - **`tests/test_edge_cases.py`: the layers between the bytes and the
   paperwork.** What ffprobe hands back, what a number formats to, what a digest
   compares equal to, what a name renders to.

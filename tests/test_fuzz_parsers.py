@@ -29,13 +29,14 @@ from xml.sax.saxutils import escape
 
 import pytest
 import xxhash
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+import fuzz_targets
 from bwf import ixml_document
-from fuzz_oracle import assert_finite, bounded, scaled
+from fuzz_oracle import bounded, scaled
+from fuzz_targets import check_sound
 from offloader import ascmhl, ixml, timeline, verify
-from offloader.models import SoundInfo
 
 QUICK = settings(max_examples=scaled(100), deadline=None,
                  suppress_health_check=[HealthCheck.too_slow])
@@ -66,19 +67,11 @@ xml_text = st.text(
 # ---------------------------------------------------------------------- iXML
 
 
-def _check_sound(info: SoundInfo | None) -> None:
-    assert info is None or isinstance(info, SoundInfo)
-    assert_finite(info, "SoundInfo")
-    # `timecode_of` is where a rate becomes arithmetic, so it is part of the
-    # parser's contract: whatever was accepted must be usable.
-    stamp = bounded(ixml.timecode_of, info, 48000)
-    assert stamp is None or isinstance(stamp, str)
-
-
 @QUICK
 @given(text=st.text(max_size=2048))
+@example(text=ixml_document(rate="inf"))
 def test_parse_ixml_on_any_text(text):
-    _check_sound(bounded(ixml.parse_ixml, text))
+    check_sound(bounded(ixml.parse_ixml, text))
 
 
 @QUICK
@@ -93,7 +86,7 @@ def test_parse_ixml_on_recorder_shaped_documents(project, scene, take, note, rat
     document = ixml_document(project=project, scene=scene, take=take, note=note,
                              rate=rate, flag=flag, sample_rate=sample_rate,
                              samples_since_midnight=samples, track_names=names)
-    _check_sound(bounded(ixml.parse_ixml, document))
+    check_sound(bounded(ixml.parse_ixml, document))
 
 
 def test_an_infinite_timecode_rate_is_refused():
@@ -126,10 +119,7 @@ chunks = st.lists(st.tuples(
 def test_read_sound_info_on_hostile_riff(chunks, form, declared):
     body = form + b"".join(_riff_chunk(*chunk) for chunk in chunks)
     size = len(body) if declared is None else declared
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "take.wav"
-        path.write_bytes(b"RIFF" + struct.pack("<I", size) + body)
-        _check_sound(bounded(ixml.read_sound_info, path))
+    fuzz_targets.riff(b"RIFF" + struct.pack("<I", size) + body)
 
 
 # -------------------------------------------------------------- ASC MHL read
@@ -237,21 +227,19 @@ def _mutate(data: bytes, edits) -> bytes:
     return bytes(buffer)
 
 
+#: Deletes the U of `encoding="UTF-8"` in either manifest form, which is
+#: the edit that found the LookupError escaping `ET.parse`.
+UTF8_TO_TF8 = (len('<?xml version="1.0" encoding="'), 0, 0)
+
 edits = st.lists(st.tuples(st.integers(min_value=0), st.integers(0, 2),
                            st.integers(0, 255)), min_size=1, max_size=8)
 
 
 @SLOW
 @given(entries=asc_entries, edits=edits)
+@example(entries=[("a.mov", [("md5", None, "00")])], edits=[UTF8_TO_TF8])
 def test_read_manifest_hashes_on_damaged_xml(entries, edits):
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "0001_card.mhl"
-        path.write_bytes(_mutate(asc_manifest(entries), edits))
-        result = bounded(ascmhl.read_manifest_hashes, path)
-        assert isinstance(result, dict)
-        for name, digests in result.items():
-            assert isinstance(name, str) and name
-            assert digests and all(isinstance(d, str) for d in digests.values())
+    fuzz_targets.ascmhl_manifest(_mutate(asc_manifest(entries), edits))
 
 
 # -------------------------------------------------------------------- verify
@@ -365,6 +353,7 @@ def test_verify_passes_exactly_when_it_should(tree, tag, asc, mutation, victim):
 @SLOW
 @given(tree=trees, tag=st.sampled_from(sorted(REFERENCE)), asc=st.booleans(),
        edits=edits)
+@example(tree={"a.mov": b"x"}, tag="md5", asc=False, edits=[UTF8_TO_TF8])
 def test_verify_on_a_damaged_manifest_never_vouches_for_wrong_bytes(tree, tag, asc,
                                                                     edits):
     with tempfile.TemporaryDirectory() as folder:

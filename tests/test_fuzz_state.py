@@ -17,10 +17,11 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from fuzz_oracle import bounded, scaled
+import fuzz_targets
+from fuzz_oracle import scaled
 from offloader import config, engine, history
 
 FILES = settings(max_examples=scaled(100), deadline=None,
@@ -44,26 +45,14 @@ def _scratch(data: bytes, name: str = "state.json") -> tuple[tempfile.TemporaryD
 # ------------------------------------------------------------------ read_json
 
 
-SENTINEL = object()
-
-
 @FILES
 @given(data=st.binary(max_size=512)
        | json_values.map(lambda v: json.dumps(v).encode())
        | st.builds(lambda depth, bracket: bracket * depth,
                    st.integers(1, 200_000), st.sampled_from([b"[", b'{"a":'])))
+@example(data=b"[" * 3000)
 def test_read_json_returns_the_value_or_the_default(data):
-    folder, path = _scratch(data)
-    with folder:
-        result = bounded(config.read_json, path, SENTINEL)
-        try:
-            expected = json.loads(data.decode("utf-8"))
-        except (ValueError, RecursionError):
-            expected = SENTINEL
-        if expected is SENTINEL:
-            assert result is SENTINEL
-        else:
-            assert json.dumps(result) == json.dumps(expected)
+    fuzz_targets.state_json(data)
 
 
 @pytest.mark.parametrize("opening", ["[", '{"a":'])
@@ -91,23 +80,11 @@ records = st.lists(
 
 @FILES
 @given(records=records)
+@example(records=[{"fingerprint": "card-a", "file_count": float("inf")}])
 def test_history_keeps_every_record_it_can_identify(records):
     """A damaged field costs that field, never the record: the record's
     fingerprint is the duplicate-card warning for that card."""
-    folder, path = _scratch(json.dumps(records).encode())
-    with folder:
-        loaded = bounded(history.History, path)
-        assert loaded is not None
-        for entry in loaded.entries:
-            assert isinstance(entry.file_count, int)
-            assert isinstance(entry.total_bytes, int)
-            assert all(isinstance(d, str) for d in entry.destinations)
-            assert isinstance(entry.describe(), str)
-            assert entry.finished_at is None or entry.finished_at.year > 0
-        identified = [r["fingerprint"] for r in records
-                      if isinstance(r, dict) and isinstance(r.get("fingerprint"), str)]
-        kept = [e.fingerprint for e in loaded.entries]
-        assert all(fingerprint in kept for fingerprint in identified), (identified, kept)
+    fuzz_targets.history_file(json.dumps(records).encode())
 
 
 @pytest.mark.parametrize("count", ["1e400", "-1e400"])
@@ -125,15 +102,6 @@ def test_an_overflowing_count_costs_the_count_not_the_record(tmp_path, count):
 # --------------------------------------------------------------- control file
 
 
-def _word(data: bytes) -> str | None:
-    """What the control file means, decided independently of `read`."""
-    try:
-        word = data.decode("utf-8").replace("\r\n", "\n").strip().lower()
-    except UnicodeDecodeError:
-        return None
-    return word if word in engine.FileControl.STATES else None
-
-
 control_bytes = (
     st.binary(max_size=80)
     | st.builds(lambda pad, word, tail: (pad + word + tail).encode(),
@@ -146,14 +114,12 @@ control_bytes = (
 @FILES
 @given(data=control_bytes)
 def test_control_read_means_a_word_or_no_opinion(data):
-    folder, path = _scratch(data, "offload.control")
-    with folder:
-        control = engine.FileControl(path, poll=0.05)
-        assert bounded(control.read) == _word(data)
+    fuzz_targets.control_file(data)
 
 
 @FILES
 @given(writes=st.lists(control_bytes, min_size=1, max_size=8))
+@example(writes=[b"cancel", b"pause"])
 def test_a_damaged_control_file_never_changes_the_job(writes):
     """Only a whole control word moves the job. A cancel is final: a `pause`
     written after it may show as the file's state, but the next checkpoint
@@ -166,7 +132,7 @@ def test_a_damaged_control_file_never_changes_the_job(writes):
         for data in writes:
             path.write_bytes(data)
             control.sync()
-            word = _word(data)
+            word = fuzz_targets.control_word(data)
             if word is not None:
                 state = word
                 cancelled = cancelled or word == engine.FileControl.CANCEL
@@ -184,20 +150,4 @@ def test_a_damaged_control_file_never_changes_the_job(writes):
 def test_claim_never_overwrites_what_is_not_a_control_file(existing):
     """The control path comes from a command line and a typo can name a clip.
     Claiming may replace an empty file or a control word, and nothing else."""
-    folder, path = _scratch(existing, "offload.control")
-    with folder:
-        control = engine.FileControl(path, poll=0.05)
-        try:
-            text = existing.decode("utf-8").strip().lower()
-        except UnicodeDecodeError:
-            text = None
-        replaceable = (len(existing) <= engine.FileControl.MAX_BYTES
-                       and text is not None
-                       and (not text or text in engine.FileControl.STATES))
-        if replaceable:
-            control.claim()
-            assert path.read_bytes() == b"run\n"
-        else:
-            with pytest.raises(engine.UnsafeControlFile):
-                control.claim()
-            assert path.read_bytes() == existing
+    fuzz_targets.control_file(existing)

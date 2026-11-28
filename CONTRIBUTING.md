@@ -75,8 +75,19 @@ A target checks the answer, not just that nothing raised. Wrap the call in
 and add the property only a correct parser satisfies: a round trip, a
 reference implementation, or for anything that feeds a verdict, that a pass
 is backed by a hash taken now. Use `fuzz_oracle.scaled(n)` for a per-test
-example budget, so `--fuzz` still deepens it. A bug a target finds keeps a
-deterministic regression test beside the fix.
+example budget, so `--fuzz` still deepens it.
+
+Byte-level targets live in [`tests/fuzz_targets.py`](tests/fuzz_targets.py)
+as `bytes -> None` functions, so the Hypothesis tests and the seed replay
+state each property once. Their seeds are in `tests/fuzz_corpus/<target>/`,
+generated from the unit-test builders by `python tests/make_fuzz_seeds.py`
+(small, reproducible, never copied off a real card), and
+`tests/test_fuzz_corpus.py` replays every one on each test run.
+
+A bug a target finds becomes three things in the same change: the fix, a
+deterministic regression test, and the failing input, both as an `@example`
+on the target that found it and as a `regress-<what>` seed in
+`make_fuzz_seeds.py`. Check that the test and the seed fail without the fix.
 
 ## Testing without a card
 

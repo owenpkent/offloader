@@ -24,5 +24,8 @@
 *.mp4    binary
 *.mhl    text
 
+# Fuzz seeds are exact bytes: a CRLF or a stray encoding is the test case.
+tests/fuzz_corpus/** binary
+
 # Keep generated/vendored material out of language stats and diffs.
 docs/**  linguist-documentation

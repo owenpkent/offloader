@@ -1,0 +1,1 @@
+<!DOCTYPE x [<!ENTITY a "aaaa">]><BWFXML>&a;</BWFXML>

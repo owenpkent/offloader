@@ -41,6 +41,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+import fuzz_targets
 from fuzz_oracle import scaled
 from offloader import ascmhl, braw, engine, naming, retry
 from offloader.engine import OffloadOptions
@@ -139,15 +140,9 @@ def write_braw(directory: Path, payload: bytes, name: str = "clip.braw") -> Path
 
 @settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(payload=st.binary(max_size=4096))
-def test_braw_read_info_survives_arbitrary_bytes(payload: bytes, tmp_path_factory):
+def test_braw_read_info_survives_arbitrary_bytes(payload: bytes):
     """The cheapest fuzz there is: a .braw that is not BRAW at all."""
-    target = write_braw(tmp_path_factory.mktemp("braw"), payload)
-    try:
-        braw.read_info(target)
-    except PARSER_MAY_RAISE:
-        pass
-    except Exception as exc:                                # noqa: BLE001
-        pytest.fail(f"read_info raised {type(exc).__name__}: {exc}")
+    fuzz_targets.braw_file(payload)
 
 
 @settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
