@@ -160,14 +160,15 @@ class Destination:
     error: str | None = None
 
     @property
-    def placed(self) -> bool:
-        """Whether a copy of this file sits at its final path as a good copy.
+    def present(self) -> bool:
+        """Whether a file sits at the final path of this destination.
 
-        Manifests list only placed copies. A cancelled, failed or skipped
-        destination has no file this run vouches for, so it must not be given
-        the source's hash.
+        This is not a claim that the file is verified. Manifests list present
+        files (a skipped existing file included, so a later verify can catch
+        corruption in it) and leave out destinations with no file there.
         """
-        return self.status in (FileStatus.VERIFIED, FileStatus.COPIED)
+        return self.status in (FileStatus.VERIFIED, FileStatus.COPIED,
+                               FileStatus.SKIPPED)
 
 
 @dataclass
