@@ -137,3 +137,15 @@ def test_entries_saved_with_the_legacy_fingerprint_still_match(
     current = history.fingerprint(paths, source_tree)
     assert log.find(current) == []
     assert [e.job_name for e in log.find(current, legacy)] == ["old"]
+
+
+def test_a_job_whose_reports_failed_still_counts_as_a_prior_offload(
+        source_tree: Path, tmp_path: Path, log: history.History):
+    """The copies verified; only the paperwork failed. Status reads
+    "Verified, reports failed", which used to be ignored by `find`."""
+    job = _offload(source_tree, tmp_path, "paperwork-failed")
+    job.report_failures.append("JobReport.pdf: disk full")
+    assert job.final_status == "Verified, reports failed"
+    signature = history.fingerprint(engine.scan(source_tree), source_tree)
+    log.record(job, signature)
+    assert [e.job_name for e in log.find(signature)] == ["paperwork-failed"]

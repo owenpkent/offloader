@@ -21,8 +21,12 @@ from .models import Job
 HISTORY_FILE = "history.json"
 MAX_ENTRIES = 500
 
-#: Job statuses that mean the copies themselves succeeded.
-_COPIED_STATUSES = frozenset({"Verified", "Copied"})
+#: Job statuses that mean the copies themselves succeeded. A job whose copies
+#: verified but whose reports failed is still a prior offload: the card was
+#: copied.
+_COPIED_STATUSES = frozenset({
+    "Verified", "Copied", "Verified, reports failed", "Copied, reports failed",
+})
 
 
 def _listing(paths: Sequence[Path], root: Path) -> list[str]:
