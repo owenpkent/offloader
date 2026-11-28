@@ -160,6 +160,14 @@ class JobControl:
             self._cancelled.wait(min(remaining, 0.1))
 
 
+def _warn_dead_decoders(job: Job, memo: thumbs.DecoderMemo) -> None:
+    """Say so when thumbnails for a suffix were switched off mid-job, so a
+    contact sheet with missing pictures is explained rather than silent."""
+    for suffix in memo.pop_tripped():
+        job.warnings.append(
+            f"Thumbnails skipped for the rest of this job: no frames could be "
+            f"extracted from {suffix} files")
+
 def _sleeper(control: JobControl | None) -> Callable[[float], None]:
     """The sleep function retry waits should use for this job."""
     return control.sleep if control is not None else time.sleep
@@ -906,6 +914,7 @@ def run(source_root: Path, options: OffloadOptions,
                     picture, entry.media, thumb_dir, options.thumbnail_count,
                     memo=thumb_memo,
                 )
+                _warn_dead_decoders(job, thumb_memo)
 
         job.files.append(entry)
 
@@ -1041,6 +1050,7 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                     source, entry.media, thumb_dir, options.thumbnail_count,
                     memo=thumb_memo,
                 )
+                _warn_dead_decoders(job, thumb_memo)
         job.files.append(entry)
 
     # Claim a verification level only for work this call did. Anything that
