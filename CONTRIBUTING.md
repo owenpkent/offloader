@@ -60,6 +60,24 @@ python tools/screenshots.py         # rewrites docs/images/
 It runs the real app against a throwaway config directory and invented volumes,
 so it neither reads your presets nor puts your drive labels in the README.
 
+## Fuzz targets
+
+[`tests/fuzz_surfaces.json`](tests/fuzz_surfaces.json) lists every module
+that reads or renders input offloader did not write, with the property tests
+that fuzz it, or a `gap` saying what is not fuzzed yet. A module that starts
+parsing card data, a manifest, a timeline or a state file comes with an entry
+in the same change: a new target, or an honest gap. `tests/test_fuzz_surfaces.py`
+fails on an unclassified module, a target that is not a `@given` test, a fuzz
+test no surface claims, or a fuzz file the CI soak job does not run.
+
+A target checks the answer, not just that nothing raised. Wrap the call in
+`fuzz_oracle.bounded` (documented exceptions only, a time and memory ceiling)
+and add the property only a correct parser satisfies: a round trip, a
+reference implementation, or for anything that feeds a verdict, that a pass
+is backed by a hash taken now. Use `fuzz_oracle.scaled(n)` for a per-test
+example budget, so `--fuzz` still deepens it. A bug a target finds keeps a
+deterministic regression test beside the fix.
+
 ## Testing without a card
 
 Almost nobody has a 27 GB BRAW clip, a sound cart and a failing card reader to

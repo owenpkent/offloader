@@ -1,0 +1,165 @@
+{
+  "_comment": [
+    "Every module that reads or renders input offloader did not write, and the",
+    "property tests that fuzz it. Enforced by tests/test_fuzz_surfaces.py: a",
+    "module in a policed folder must appear in exactly one table, every target",
+    "must be a Hypothesis test, and every Hypothesis test must be claimed here.",
+    "A surface with no target, or with part of it unfuzzed, says so in `gap`.",
+    "A gap is a known limit, not a protection: do not delete one without a",
+    "target that closes it."
+  ],
+  "policed": ["src/offloader", "src/offloader/reports"],
+  "exempt": {
+    "src/offloader/gui": "Qt widgets. They read untrusted input only through engine, presets, volumes and history, which are listed here."
+  },
+  "surfaces": {
+    "src/offloader/ascmhl.py": {
+      "targets": [
+        "tests/test_fuzz_parsers.py::test_read_manifest_hashes_reports_exactly_what_was_written",
+        "tests/test_fuzz_parsers.py::test_read_manifest_hashes_on_damaged_xml"
+      ],
+      "gap": "The writer's hostile-name round trip in test_fuzz_edges.py is parametrized over fixed names, not generated."
+    },
+    "src/offloader/braw.py": {
+      "targets": [
+        "tests/test_fuzz_edges.py::test_braw_read_info_survives_arbitrary_bytes",
+        "tests/test_fuzz_edges.py::test_braw_read_info_survives_random_atom_trees",
+        "tests/test_fuzz_edges.py::test_braw_read_info_survives_truncated_video_traks",
+        "tests/test_fuzz_edges.py::test_find_moov_never_reads_past_the_end_of_the_file"
+      ]
+    },
+    "src/offloader/companions.py": {
+      "targets": [],
+      "gap": "Matching card filenames to their proxies is example-tested only."
+    },
+    "src/offloader/config.py": {
+      "targets": [],
+      "gap": "read_json on a corrupt or hostile state file is example-tested only."
+    },
+    "src/offloader/engine.py": {
+      "targets": [
+        "tests/test_fuzz_edges.py::test_flat_mode_never_silently_drops_a_file",
+        "tests/test_fuzz_edges.py::test_exclude_patterns_never_raise"
+      ],
+      "gap": "Control-file contents (JobControl) and source scanning are example-tested only; no generated sequence of copy, verify, cancel and cleanup with injected faults."
+    },
+    "src/offloader/hashers.py": {
+      "targets": [
+        "tests/test_fuzz.py::test_chunked_hashing_matches_whole_buffer",
+        "tests/test_fuzz.py::test_hash_file_matches_in_memory"
+      ]
+    },
+    "src/offloader/history.py": {
+      "targets": [],
+      "gap": "Corrupt history is a fixed list of bodies in test_fuzz_edges.py, not generated."
+    },
+    "src/offloader/installation.py": {
+      "targets": [],
+      "gap": "The install inventory JSON is example-tested only."
+    },
+    "src/offloader/ixml.py": {
+      "targets": [
+        "tests/test_fuzz_parsers.py::test_parse_ixml_on_any_text",
+        "tests/test_fuzz_parsers.py::test_parse_ixml_on_recorder_shaped_documents",
+        "tests/test_fuzz_parsers.py::test_read_sound_info_on_hostile_riff"
+      ]
+    },
+    "src/offloader/longpath.py": {
+      "targets": [],
+      "gap": "Prefixing hostile card paths past MAX_PATH is example-tested only."
+    },
+    "src/offloader/naming.py": {
+      "targets": [
+        "tests/test_fuzz.py::test_sanitize_output_is_always_a_legal_filename",
+        "tests/test_fuzz.py::test_build_never_collides_with_taken_names",
+        "tests/test_fuzz.py::test_sequential_builds_are_all_distinct",
+        "tests/test_fuzz.py::test_index_token_pads_to_three_digits"
+      ]
+    },
+    "src/offloader/presets.py": {
+      "targets": [
+        "tests/test_fuzz.py::test_preset_round_trips_through_json",
+        "tests/test_fuzz.py::test_preset_from_dict_tolerates_garbage"
+      ],
+      "gap": "The preset file loader around from_dict is example-tested only."
+    },
+    "src/offloader/probe.py": {
+      "targets": [
+        "tests/test_edge_cases.py::test_parse_rate_never_raises_on_a_rational",
+        "tests/test_edge_cases.py::test_parse_rate_never_raises_on_junk"
+      ],
+      "gap": "Whole ffprobe JSON documents (_build) are example-tested only."
+    },
+    "src/offloader/retry.py": {
+      "targets": [
+        "tests/test_fuzz_edges.py::test_retry_never_asks_to_sleep_for_a_negative_time"
+      ]
+    },
+    "src/offloader/thumbs.py": {
+      "targets": [],
+      "gap": "ffmpeg is called with an argument list, but the paths it is handed are not fuzzed."
+    },
+    "src/offloader/timeline.py": {
+      "targets": [
+        "tests/test_fuzz_parsers.py::test_url_to_path_on_any_text",
+        "tests/test_fuzz_parsers.py::test_windows_file_urls_round_trip",
+        "tests/test_fuzz_parsers.py::test_posix_file_urls_keep_their_root"
+      ],
+      "gap": "Timeline documents themselves (read_references over OTIO and FCP XML) are not fuzzed."
+    },
+    "src/offloader/util.py": {
+      "targets": [
+        "tests/test_fuzz.py::test_format_size_always_parses_back",
+        "tests/test_fuzz.py::test_format_size_is_monotonic",
+        "tests/test_edge_cases.py::test_format_size_promotes_negative_values_too",
+        "tests/test_fuzz.py::test_format_duration_shape",
+        "tests/test_fuzz.py::test_format_elapsed_shape",
+        "tests/test_fuzz.py::test_timecode_fields_stay_in_range",
+        "tests/test_fuzz.py::test_datetime_formats_never_crash"
+      ]
+    },
+    "src/offloader/verify.py": {
+      "targets": [
+        "tests/test_fuzz_parsers.py::test_verify_passes_exactly_when_it_should",
+        "tests/test_fuzz_parsers.py::test_verify_on_a_damaged_manifest_never_vouches_for_wrong_bytes"
+      ]
+    },
+    "src/offloader/volumes.py": {
+      "targets": [],
+      "gap": "Volume labels and mount tables reported by the OS are example-tested only."
+    },
+    "src/offloader/reports/csv_report.py": {
+      "targets": ["tests/test_fuzz.py::test_csv_keeps_its_column_count"]
+    },
+    "src/offloader/reports/html.py": {
+      "targets": ["tests/test_fuzz.py::test_html_input_can_never_become_markup"]
+    },
+    "src/offloader/reports/mhl.py": {
+      "targets": ["tests/test_fuzz.py::test_mhl_is_always_well_formed_xml"]
+    },
+    "src/offloader/reports/pdf.py": {
+      "targets": [
+        "tests/test_fuzz.py::test_pdf_survives_hostile_filenames",
+        "tests/test_fuzz.py::test_pdf_long_paths_stay_on_the_page",
+        "tests/test_fuzz.py::test_pdf_page_count_grows_with_content",
+        "tests/test_fuzz.py::test_pdf_handles_extreme_media_metadata"
+      ]
+    }
+  },
+  "not_surfaces": {
+    "src/offloader/__init__.py": "Package metadata.",
+    "src/offloader/__main__.py": "Entry point.",
+    "src/offloader/_version.py": "Version literal.",
+    "src/offloader/cli.py": "Arguments come from the operator, not the card; documents are read through the surface modules.",
+    "src/offloader/installation_lock.py": "Takes a byte-range lock on a file it owns; reads no content.",
+    "src/offloader/integrity.py": "Evicts files from the cache; reads no structure.",
+    "src/offloader/models.py": "Dataclasses; parses nothing.",
+    "src/offloader/sysinfo.py": "Host facts from the OS, not from a card or a document.",
+    "src/offloader/windows_launch.py": "Launches an installed executable; takes no outside input.",
+    "src/offloader/reports/__init__.py": "Writer registry.",
+    "src/offloader/reports/fonts.py": "Bundled font lookup.",
+    "src/offloader/reports/icons.py": "Bundled drawings.",
+    "src/offloader/reports/layout.py": "PDF geometry; exercised by the PDF targets.",
+    "src/offloader/reports/paperwork.py": "Calls the writers and records their failures; renders nothing itself."
+  }
+}

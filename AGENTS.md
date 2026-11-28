@@ -138,6 +138,10 @@ Run the deeper property checks when relevant to safety or parser changes:
 python -m pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_fuzz_parsers.py tests/test_edge_cases.py --fuzz -q
 ```
 
+A module that starts reading outside input needs an entry in
+`tests/fuzz_surfaces.json` in the same change: a fuzz target, or a stated gap.
+See CONTRIBUTING's "Fuzz targets".
+
 Build Python distributions when packaging changes:
 
 ```powershell

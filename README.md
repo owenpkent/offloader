@@ -627,7 +627,7 @@ ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-937 tests at 87% line coverage. They cover formatting against the reference's
+945 tests at 87% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
