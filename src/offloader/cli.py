@@ -3,25 +3,40 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from . import PRODUCT_NAME, __version__, engine, hashers, longpath, probe, retry, thumbs
+from . import timeline as timeline_mod
 from .models import FileStatus, Job, Profile, VerificationMode
-from .reports import WRITERS
+from .reports import WRITERS, paperwork
+from .reports.csv_report import SafeWriter
 from .util import format_elapsed, format_size
 
 #: Filenames written inside "<name>_Reports/", matching the reference layout.
-REPORT_FILENAMES = {
-    "pdf": "JobReport.pdf",
-    "csv": "JobReport.csv",
-    "mhl": "JobReport.mhl",
-    "ascmhl": "ascmhl",
-    "html": "JobReport.html",
-}
+REPORT_FILENAMES = paperwork.REPORT_FILENAMES
 
 DEFAULT_REPORTS = "pdf"
+
+#: Exit codes for `offload`, `resolve`, `report` and `verify`. Documented in
+#: the README; a format script keys off them, so a new meaning gets a new
+#: number rather than reusing one.
+EXIT_OK = 0                  # Verified, or Copied under --verify none
+EXIT_FAILED = 1              # a copy, verify or scan failure
+EXIT_ERROR = 2               # usage, environment, unreadable manifest
+EXIT_REFUSED = 3             # unsafe destination or control file, nothing copied
+EXIT_INCOMPLETE = 4          # unresolved timeline references, empty source,
+                             # or an all-skipped rerun: nothing failed, but
+                             # not everything asked for was verified
+EXIT_REPORTS_FAILED = 5      # copies good, but a report or manifest failed
+EXIT_CANCELLED = 130         # Ctrl+C or a control-file cancel
+#: What `resolve` and a timeline `offload` return while any reference is
+#: unresolved, so a caller gating on the exit code never reads a partial cut
+#: as a complete one. The same code as any other incomplete job.
+EXIT_UNRESOLVED = EXIT_INCOMPLETE
 
 
 #: Seconds between periodic progress lines when stderr is not a terminal.
@@ -122,70 +137,62 @@ def _parse_reports(value: str) -> list[str]:
     return keys
 
 
-def _write_reports(job: Job, formats: list[str], out_dir: Path,
+def _write_reports(job: Job, formats: list[str], out_dir: Path | None,
                    logo: Path | None, footer: str | None = None) -> list[Path]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-    for key in formats:
-        target = out_dir / REPORT_FILENAMES[key]
-        try:
-            written.append(WRITERS[key](job, target, logo=logo, footer=footer))
-        except Exception as exc:  # a bad report must not mask a good offload
-            print(f"  ! {key} report failed: {exc}", file=sys.stderr)
+    """Every requested report, plus one manifest inside each destination.
 
-    if "mhl" in formats:
-        written.extend(_write_extra_manifests(job, out_dir))
-    if "ascmhl" in formats:
-        written.extend(_write_extra_histories(job))
-    return written
-
-
-def _write_extra_manifests(job: Job, primary_dir: Path) -> list[Path]:
-    """One MHL per destination, written beside that copy.
-
-    A manifest that lives only with the first copy cannot re-verify the second.
-    Each copy needs its own chain of custody.
+    `out_dir` is `--report-dir`, or None for the job's own folder. Failures
+    land on `job.report_failures`, which the summary and exit code report.
     """
-    written: list[Path] = []
-    for index, root in enumerate(job.destination_roots[1:], start=1):
-        target = root / f"{job.name}_Reports" / REPORT_FILENAMES["mhl"]
-        if target.parent == primary_dir:
-            continue
-        try:
-            written.append(WRITERS["mhl"](job, target, destination_index=index))
-        except Exception as exc:
-            print(f"  ! MHL for {root} failed: {exc}", file=sys.stderr)
-    return written
-
-
-def _write_extra_histories(job: Job) -> list[Path]:
-    """An ASC MHL history belongs at the root of every copy, not just the first."""
-    from .ascmhl import write_manifest
-
-    written: list[Path] = []
-    for index, root in enumerate(job.destination_roots[1:], start=1):
-        try:
-            written.append(write_manifest(job, root, destination_index=index))
-        except Exception as exc:
-            print(f"  ! ASC MHL for {root} failed: {exc}", file=sys.stderr)
-    return written
+    return paperwork.write_reports(job, formats, report_dir=out_dir,
+                                   logo=logo, footer=footer)
 
 
 def _summarize(job: Job, reports: list[Path]) -> None:
     failed = [f for f in job.files if f.status is FileStatus.FAILED]
     print()
     print(f"  {job.name}: {job.final_status}")
-    # The video count is meaningful only when media was probed; a generic
-    # data transfer never looks inside a file, so reporting "0 video" would
-    # be noise rather than information.
-    video = f"  ({job.video_files} video)" if job.profile.probes_media else ""
+    # The counts are meaningful only when media was probed; a generic data
+    # transfer never looks inside a file, so reporting "0 video" would be noise
+    # rather than information. A sound card reports its audio count instead of
+    # a zero, and a card carrying both reports both.
+    counts = ""
+    if job.profile.probes_media:
+        parts = []
+        if job.video_files or not job.audio_files:
+            parts.append(f"{job.video_files} video")
+        if job.audio_files:
+            parts.append(f"{job.audio_files} audio")
+        counts = f"  ({', '.join(parts)})"
     print(f"  {job.total_files} files, {format_size(job.total_bytes)}"
-          f" in {format_elapsed(job.elapsed_sec)}{video}")
-    print(f"  Verification: {job.verification_label}")
+          f" in {format_elapsed(job.elapsed_sec)}{counts}")
+    print(f"  Verification: {job.verification_label}"
+          f"{' + second source read' if job.paranoid else ''}")
     for destination in job.destination_roots:
         print(f"  -> {destination}")
     for report in reports:
         print(f"  report: {report}")
+    if job.cancelled:
+        print(f"  cancelled: {len(job.not_attempted)} file(s) not attempted")
+    if job.unresolved:
+        # Every one, uncapped: this is the list of media the job did not
+        # supply, and a truncated version of it is a false "that was all".
+        print(file=sys.stderr)
+        print(f"  {len(job.unresolved)} timeline reference(s) NOT supplied; "
+              "the cut is not complete:", file=sys.stderr)
+        for line in job.unresolved:
+            print(f"    - {line}", file=sys.stderr)
+    if job.report_failures:
+        print(file=sys.stderr)
+        print(f"  {len(job.report_failures)} REPORT(S) FAILED:", file=sys.stderr)
+        for failure in job.report_failures:
+            print(f"    ! {failure}", file=sys.stderr)
+    if job.scan_errors:
+        print(file=sys.stderr)
+        print(f"  {len(job.scan_errors)} folder(s) were not read, so "
+              "their files were not copied:", file=sys.stderr)
+        for problem in job.scan_errors:
+            print(f"    {problem.describe()}", file=sys.stderr)
     if job.warnings:
         print(file=sys.stderr)
         print(f"  {len(job.warnings)} warning(s):", file=sys.stderr)
@@ -203,7 +210,10 @@ def _summarize(job: Job, reports: list[Path]) -> None:
 def _common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--hash", default=hashers.DEFAULT_ALGORITHM,
                         choices=sorted(hashers.algorithm_keys()),
-                        help="checksum algorithm (default: %(default)s)")
+                        help="checksum algorithm (default: %(default)s; the "
+                             "engine hashes every byte on the copy path, so a "
+                             "slow choice caps copy speed, md5 is ~40x slower "
+                             "than the default; see 'offloader info')")
     parser.add_argument("--report", type=_parse_reports, default=DEFAULT_REPORTS,
                         metavar="FMT[,FMT...]",
                         help=f"report formats: {', '.join(WRITERS)} (default: pdf)")
@@ -220,8 +230,10 @@ def _common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                         help="extra filename pattern to skip (repeatable)")
     parser.add_argument("--retries", type=int, default=3, metavar="N",
-                        help="attempts per file when a read fails for a "
-                             "transient reason (default: %(default)s, 1 disables)")
+                        help="attempts when an error looks transient, for a "
+                             "failing read, a whole-file retry after a failed "
+                             "write, and a verify reread "
+                             "(default: %(default)s, 1 disables)")
     parser.add_argument("--retry-wait", type=float, default=2.0, metavar="SECONDS",
                         help="pause before the first retry, backing off after "
                              "(default: %(default)s)")
@@ -238,6 +250,28 @@ def _common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--quiet", action="store_true", help="suppress progress")
 
 
+def _timeline_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--search-root", type=Path, action="append", default=[],
+                        dest="search_roots", metavar="PATH",
+                        help="where the media already lives (repeatable). "
+                             "Anything found here is not copied again")
+    parser.add_argument("--adapter", default=None, metavar="NAME",
+                        help="OpenTimelineIO adapter to read with "
+                             "(default: chosen from the file suffix)")
+    parser.add_argument("--no-proxy-substitution", dest="substitute_proxies",
+                        action="store_false", default=True,
+                        help="do not let a proxy already on disk stand in for "
+                             "a camera original the timeline references")
+    parser.add_argument("--layout", choices=("mirror", "flat"), default=None,
+                        help="'mirror' (default) recreates each file's full path "
+                             "starting with its volume (E:\\Media\\a.mov "
+                             "becomes E/Media/a.mov, \\\\server\\share\\a.mov "
+                             "becomes server/share/a.mov), so where it came "
+                             "from stays visible and same-named files cannot "
+                             "land on each other; 'flat' puts every file in "
+                             "one folder")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="offloader",
@@ -249,19 +283,75 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     offload = sub.add_parser("offload", help="copy and verify a source to destinations")
-    offload.add_argument("--source", type=Path, required=True,
-                         help="card or folder to offload")
+    what = offload.add_mutually_exclusive_group(required=True)
+    what.add_argument("--source", type=Path,
+                      help="card or folder to offload")
+    what.add_argument("--timeline", type=Path,
+                      help="edit timeline whose media to offload; only the "
+                           "files not already under a --search-root are copied")
     offload.add_argument("--dest", type=Path, action="append", required=True,
                          dest="destinations", metavar="PATH",
                          help="destination root (repeat for multiple copies)")
-    offload.add_argument("--verify", default=VerificationMode.SOURCE_ONLY.value,
+    offload.add_argument("--verify", default=VerificationMode.FULL.value,
                          choices=[m.value for m in VerificationMode],
                          help="verification depth (default: %(default)s)")
     offload.add_argument("--flat", action="store_true",
-                         help="do not recreate the source folder structure")
+                         help="do not recreate the source folder structure "
+                              "(with --timeline, the same as --layout flat)")
     offload.add_argument("--skip-existing", action="store_true",
                          help="skip files already present with a matching size")
+    order = offload.add_mutually_exclusive_group()
+    order.add_argument("--proxies-first", dest="proxies_first",
+                       action="store_true", default=True,
+                       help="copy the camera's proxy folders before the "
+                            "originals so an edit can start early (default)")
+    order.add_argument("--originals-first", dest="proxies_first",
+                       action="store_false",
+                       help="copy in plain tree order instead")
+    offload.add_argument("--control-file", type=Path, default=None, metavar="PATH",
+                         help="make the job pausable from another terminal: "
+                              "it reads this file between chunks. Drive it with "
+                              "'offloader control PATH --pause|--resume|--cancel'")
+    offload.add_argument("--replace-existing", action="store_true",
+                         help="let a copy replace a file already at the "
+                              "destination whose content differs (by default "
+                              "that file is kept and the copy is failed)")
+    offload.add_argument("--paranoid", action="store_true",
+                         help="read each source file twice and compare, to "
+                              "catch a read that returned wrong bytes without "
+                              "reporting an error (costs a second pass)")
+    _timeline_options(offload)
     _common_options(offload)
+
+    control = sub.add_parser(
+        "control",
+        help="pause, resume or cancel a running offload through its "
+             "--control-file")
+    control.add_argument("path", type=Path,
+                         help="the --control-file the job was started with")
+    state = control.add_mutually_exclusive_group()
+    state.add_argument("--pause", action="store_const", dest="state",
+                       const=engine.FileControl.PAUSE,
+                       help="hold the job at the next 8 MiB chunk")
+    state.add_argument("--resume", action="store_const", dest="state",
+                       const=engine.FileControl.RUN, help="let it continue")
+    state.add_argument("--cancel", action="store_const", dest="state",
+                       const=engine.FileControl.CANCEL,
+                       help="stop it; finished files are kept, the file in "
+                            "flight is discarded")
+    control.set_defaults(state=None)
+
+    resolve = sub.add_parser(
+        "resolve",
+        help="report which of a timeline's media is already here and which "
+             "is not, without copying anything")
+    resolve.add_argument("--timeline", type=Path, required=True,
+                         help="the edit timeline to resolve")
+    resolve.add_argument("--csv", type=Path, default=None, metavar="PATH",
+                         help="write the full per-reference table here")
+    resolve.add_argument("--quiet", action="store_true",
+                         help="print the counts only, not the detail")
+    _timeline_options(resolve)
 
     report = sub.add_parser(
         "report", help="regenerate reports from an existing tree without copying")
@@ -295,40 +385,257 @@ def _options_from(args: argparse.Namespace, destinations: list[Path]) -> engine.
     return engine.OffloadOptions(
         destinations=destinations,
         algorithm=args.hash,
-        verification=VerificationMode(getattr(args, "verify", "source-only")),
+        verification=VerificationMode(getattr(args, "verify", "full")),
         thumbnail_count=0 if args.no_probe else max(0, args.thumbs),
         excludes=tuple(engine.DEFAULT_EXCLUDES) + tuple(args.exclude),
         preserve_structure=not args.flat,
         skip_existing=getattr(args, "skip_existing", False),
+        # `report` copies nothing, so it never defines this flag and the
+        # default is inert there -- rescan() reads the tree in scan order.
+        proxies_first=getattr(args, "proxies_first", True),
         job_name=args.name,
         extra_probe=not args.no_probe,
         profile=profile,
         retry=retry.RetryPolicy(attempts=max(1, args.retries),
                                 delay=max(0.0, args.retry_wait)),
+        paranoid=getattr(args, "paranoid", False),
+        replace_existing=getattr(args, "replace_existing", False),
     )
 
 
-def _report_dir(args: argparse.Namespace, job: Job, fallback_root: Path) -> Path:
-    if args.report_dir:
-        return args.report_dir
-    return fallback_root / f"{job.name}_Reports"
+def exit_code(job: Job) -> int:
+    """The `offload` exit code for a finished job. See the EXIT_* constants."""
+    status = job.copy_status
+    if status == "Failed":
+        return EXIT_FAILED
+    if status == "Cancelled":
+        # The same code as Ctrl+C, so a detached run's caller sees an
+        # interruption rather than the 0 of a finished offload.
+        return EXIT_CANCELLED
+    if status not in ("Verified", "Copied"):
+        # Incomplete: references a timeline offload could not supply, nothing
+        # to copy, or files skipped on size alone rather than verified. Not a
+        # failure, and not a pass either.
+        return EXIT_INCOMPLETE
+    if job.report_failures:
+        return EXIT_REPORTS_FAILED
+    return EXIT_OK
+
+
+def _resolve_timeline(args: argparse.Namespace) -> timeline_mod.Report:
+    """Read the timeline and work out what is already here."""
+    if not args.search_roots:
+        # A usage error, routed through main() like every other one so it
+        # reports as exit 2 rather than leaving by its own door.
+        raise ValueError(
+            "--timeline needs at least one --search-root: without one, every "
+            "reference is a gap and the whole cut would be copied"
+        )
+    references = timeline_mod.read_references(args.timeline, args.adapter)
+    return timeline_mod.resolve(
+        references, args.search_roots,
+        timeline=args.timeline,
+        excludes=tuple(engine.DEFAULT_EXCLUDES) + tuple(getattr(args, "exclude", [])),
+        substitute_proxies=args.substitute_proxies,
+    )
+
+
+#: Status to the line it prints. Ordered worst-first, so what needs a human
+#: is at the bottom of the terminal where it will be read.
+_STATUS_LINES = (
+    (timeline_mod.Status.PRESENT, "already here"),
+    (timeline_mod.Status.SUBSTITUTED, "satisfied by a proxy already here"),
+    (timeline_mod.Status.GAP, "not here, and copyable"),
+    (timeline_mod.Status.GENERATED, "no media in the timeline to supply"),
+    (timeline_mod.Status.EXTERNAL, "NOT A LOCAL FILE (URL), not searched"),
+    (timeline_mod.Status.UNSUPPORTED, "UNSUPPORTED media reference, check by hand"),
+    (timeline_mod.Status.OFFLINE, "OFFLINE in the timeline, no media path"),
+    (timeline_mod.Status.MISSING, "not here and not where the timeline says"),
+    (timeline_mod.Status.AMBIGUOUS, "MORE THAN ONE CANDIDATE, not chosen"),
+)
+
+
+def _print_resolution(report: timeline_mod.Report, detail: bool = True) -> None:
+    counts = report.counts
+    total = len(report.resolutions)
+    print(f"{report.timeline.name}: {total} media references, "
+          f"{len(report.search_roots)} search root(s)")
+    for status, label in _STATUS_LINES:
+        if counts[status]:
+            print(f"  {counts[status]:5d}  {label}")
+    if report.unconfirmed:
+        print(f"  {len(report.unconfirmed):5d}  of those proxies, frame counts "
+              "UNVERIFIED")
+    if report.gaps:
+        print(f"  {format_size(report.gap_bytes)} to copy")
+
+    if not detail:
+        return
+    # Every reference that keeps the cut from being complete, plus the gaps
+    # copied despite a different same-named file under a root. The notes are
+    # the point: "frames unverified" must be read, not left in a CSV.
+    shown = {id(r) for r in report.incomplete + report.differing}
+    for resolution in report.resolutions:
+        if id(resolution) not in shown:
+            continue
+        label = ("unverified proxy" if resolution.unverified
+                 else resolution.status.value)
+        print(f"\n  [{label}] {resolution.name} "
+              f"(used {resolution.reference.uses}x)")
+        if resolution.reference.target is not None:
+            print(f"      timeline path: {resolution.reference.target}")
+        elif resolution.reference.url:
+            print(f"      timeline target: {resolution.reference.url}")
+        if resolution.status is timeline_mod.Status.SUBSTITUTED and resolution.location:
+            print(f"      proxy: {resolution.location}")
+        if resolution.note:
+            print(f"      {resolution.note}")
+        for candidate in resolution.alternatives:
+            print(f"      candidate: {candidate}")
+
+
+def _write_resolution_csv(report: timeline_mod.Report, path: Path) -> None:
+    import csv
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        # The same filtering the job CSV applies: a name with a lone surrogate
+        # must not abort the file partway through.
+        writer = SafeWriter(csv.writer(handle))
+        writer.writerow(["file", "status", "uses", "timeline_path",
+                         "location", "other_candidates", "note"])
+        for r in report.resolutions:
+            writer.writerow([
+                r.name, r.status.value, r.reference.uses,
+                str(r.reference.target) if r.reference.target else r.reference.url,
+                str(r.location) if r.location else "",
+                " | ".join(str(a) for a in r.alternatives),
+                r.note,
+            ])
+
+
+def cmd_control(args: argparse.Namespace) -> int:
+    """Read or set a running job's control file."""
+    control = engine.FileControl(args.path)
+    if args.state is not None:
+        # Refuse before anything is written: PATH is user input, and a
+        # mistyped one can name a camera original or a good copy. Only a file
+        # some job created, which still looks like a control file, is replaced.
+        if not args.path.exists():
+            print(f"no control file at {args.path}: nothing to {args.state} "
+                  "(an offload run with --control-file creates it)",
+                  file=sys.stderr)
+            return EXIT_ERROR
+        control.assert_overwritable()
+    if args.state is None:
+        if not args.path.exists():
+            print(f"no control file at {args.path}", file=sys.stderr)
+            return 2
+        state = control.read()
+        print(state if state is not None
+              else "unreadable, so the job continues in its current state")
+        return 0
+
+    # Written whole and moved into place: a job polling between chunks can
+    # otherwise read a file that has been truncated but not yet rewritten,
+    # which is precisely the "no opinion" case this avoids needing.
+    args.path.parent.mkdir(parents=True, exist_ok=True)
+    staging = args.path.with_name(args.path.name + ".writing")
+    staging.write_text(args.state + "\n", encoding="utf-8")
+    os.replace(staging, args.path)
+    print(f"{args.state} -> {args.path}")
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    report = _resolve_timeline(args)
+    _print_resolution(report, detail=not args.quiet)
+    if args.csv:
+        _write_resolution_csv(report, args.csv)
+        print(f"\nwrote {args.csv}")
+
+    # Exit non-zero on anything a human has to settle, including a proxy whose
+    # frames could not be checked. A generated reference is reported but does
+    # not fail the command: no offload can supply it, so holding the exit code
+    # hostage to it would only teach a caller to ignore the code.
+    return EXIT_UNRESOLVED if report.incomplete else 0
 
 
 def cmd_offload(args: argparse.Namespace) -> int:
     options = _options_from(args, args.destinations)
+    source = args.source
+    report: timeline_mod.Report | None = None
+
+    if getattr(args, "timeline", None):
+        if args.flat and args.layout == "mirror":
+            print("--flat conflicts with --layout mirror; for a timeline, "
+                  "--flat means --layout flat", file=sys.stderr)
+            return EXIT_ERROR
+        flat = args.flat or args.layout == "flat"
+        report = _resolve_timeline(args)
+        _print_resolution(report, detail=True)
+        selection = timeline_mod.selection(report, flat=flat)
+        if not selection:
+            if report.incomplete:
+                print(f"\nnothing copyable, and {len(report.incomplete)} "
+                      "reference(s) unresolved: the cut is NOT complete.")
+                return EXIT_UNRESOLVED
+            print("\nnothing to copy: every reference is already here.")
+            return 0
+        print(f"\ncopying {len(selection)} file(s), "
+              f"{format_size(report.gap_bytes)}\n")
+        options = replace(options, selection=selection)
+        source = args.timeline
+
+    control = None
+    if args.control_file:
+        def announce(state: str) -> None:
+            # From the reader thread, and the progress line is written from
+            # this one, so start on a fresh line rather than overwriting it.
+            print(f"\n[{state}] {args.control_file}", file=sys.stderr, flush=True)
+
+        control = engine.FileControl(args.control_file, on_change=announce,
+                                     claim_on_run=True)
+        # The path is user input and may alias a source clip or a good copy.
+        # engine.run claims it only after every refusal check has passed.
+        control.guard(
+            source,
+            [Path(e.source) for e in options.selection]
+            if options.selection is not None else None,
+            options.destinations,
+            args.search_roots if getattr(args, "timeline", None) else (),
+        )
+        if not args.quiet:
+            print(f"pausable: offloader control \"{args.control_file}\" --pause",
+                  file=sys.stderr)
+
     progress = _Progress(not args.quiet)
-    job = engine.run(args.source, options, progress)
+    job = engine.run(source, options, progress, control)
     progress.done()
+
+    if report is not None:
+        # Recorded before the reports are written, so every one of them shows
+        # what this job did not supply and none reads as the whole cut.
+        job.unresolved = [timeline_mod.describe(r) for r in report.incomplete]
+        for resolution in report.unconfirmed:
+            job.warnings.append(
+                f"{resolution.name}: treated as satisfied by proxy "
+                f"{resolution.location}, frame counts unverified")
+        for resolution in report.differing:
+            others = ", ".join(str(a) for a in resolution.alternatives)
+            job.warnings.append(
+                f"{resolution.name}: copied from {resolution.location}; a "
+                f"different file of this name is under the search roots ({others})")
 
     reports = _write_reports(
         job,
         args.report if isinstance(args.report, list) else _parse_reports(args.report),
-        _report_dir(args, job, job.destination_roots[0]),
+        args.report_dir,
         args.logo,
         args.footer,
     )
     _summarize(job, reports)
-    return 1 if any(f.status is FileStatus.FAILED for f in job.files) else 0
+    return exit_code(job)
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -340,12 +647,18 @@ def cmd_report(args: argparse.Namespace) -> int:
     reports = _write_reports(
         job,
         args.report if isinstance(args.report, list) else _parse_reports(args.report),
-        _report_dir(args, job, (args.destinations or [args.source])[0]),
+        args.report_dir,
         args.logo,
         args.footer,
     )
     _summarize(job, reports)
-    return 0
+    # The same "Failed" the summary and the reports print: a failed or
+    # missing destination file, a folder that could not be listed, or a
+    # skipped link. `report` re-reads rather than copies, so the other
+    # `offload` verdicts (Incomplete and so on) do not apply to it.
+    if job.copy_status == "Failed":
+        return EXIT_FAILED
+    return EXIT_REPORTS_FAILED if job.report_failures else 0
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
@@ -357,6 +670,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     from . import verify as verify_mod
 
     target = Path(args.path)
+    # A folder is a claim about that folder, so every entry must stay inside
+    # it: a manifest found there that lists files elsewhere cannot pass it.
+    # A manifest named directly is taken at its word.
+    confine_to = None if target.is_file() else target
     if target.is_file():
         manifests = [target]
     else:
@@ -401,11 +718,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
         sys.stderr.flush()
 
     worst = 0
+    reports = []
     for manifest in manifests:
         try:
             report = verify_mod.verify_manifest(
                 manifest, progress=progress, bytes_progress=log_bytes,
-                bypass_cache=not args.allow_cache)
+                bypass_cache=not args.allow_cache, confine_to=confine_to)
+            reports.append(report)
         except Exception as exc:
             print(f"error: could not read {manifest}: {exc}", file=sys.stderr)
             worst = max(worst, 2)
@@ -417,10 +736,23 @@ def cmd_verify(args: argparse.Namespace) -> int:
                              f"{len(report.verdicts)} {manifest.name} done\n")
             sys.stderr.flush()
 
+    # Every manifest is checked before any is reported, so a rerun's manifest
+    # can answer the entries an earlier failed run could not hash. Only that
+    # direction: see `verify.supersede`.
+    verify_mod.supersede(reports)
+
+    for report in reports:
+        manifest = report.manifest
         print('\n' + str(manifest))
         print(f"  {report.summary()}")
         for verdict in report.failures:
             print(f"  {verdict.describe()}")
+        for verdict in report.superseded:
+            print(f"  {verdict.describe()}")
+        for verdict in report.directory_failures:
+            print(f"  {verdict.describe()}")
+        for warning in report.warnings:
+            print(f"  warning: {warning}")
         for extra in report.unlisted[:20]:
             print(f"  not in manifest: {extra}")
         if len(report.unlisted) > 20:
@@ -454,7 +786,9 @@ def cmd_info(_args: argparse.Namespace) -> int:
                 else "required for destinations past 260 characters")
         print(f"  long paths:  Windows support {'on' if enabled else 'off'};"
               f" {prefix} prefix {note}")
-    print(f"  checksums:   {', '.join(sorted(hashers.algorithm_keys()))}")
+    print("  checksums:   " + "; ".join(
+        f"{key} ({alg.speed})" if alg.speed else key
+        for key, alg in sorted(hashers.ALGORITHMS.items())))
     print(f"  reports:     {', '.join(WRITERS)}")
     print(f"  profiles:    {', '.join(p.value for p in Profile)} "
           f"(--profile; 'data' skips media probing for generic transfers)")
@@ -470,18 +804,23 @@ def cmd_gui(_args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     handlers = {"offload": cmd_offload, "report": cmd_report,
-                "verify": cmd_verify, "info": cmd_info, "gui": cmd_gui}
+                "verify": cmd_verify, "info": cmd_info, "gui": cmd_gui,
+                "resolve": cmd_resolve, "control": cmd_control}
     try:
         return handlers[args.command](args)
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
-        return 130
-    except engine.UnsafeDestination as exc:
+        return EXIT_CANCELLED
+    except (engine.UnsafeDestination, engine.UnsafeControlFile) as exc:
         print(f"refused: {exc}", file=sys.stderr)
-        return 3
+        return EXIT_REFUSED
+    except timeline_mod.TimelineSupportMissing as exc:
+        # A missing optional dependency is an environment error.
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 2
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":

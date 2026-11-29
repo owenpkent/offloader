@@ -47,6 +47,24 @@ _TRANSIENT_WINERROR = {
     1167,  # ERROR_DEVICE_NOT_CONNECTED
 }
 
+class UnstableRead(OSError):
+    """Two reads of the same bytes disagreed.
+
+    The operating system reported no error at all, this is only visible to a
+    caller that read twice and compared. It is still the marginal-media signal,
+    and deserves the same second attempt, so it is transient by construction.
+    """
+
+
+class Exhausted(OSError):
+    """A failure that has already been retried as far as it is going to be.
+
+    Retrying it again at a coarser level would only repeat the same attempts
+    against the same fault, at the cost of re-reading everything that already
+    succeeded. Raised by a fine-grained retry loop to close the one above it.
+    """
+
+
 #: Never retried: retrying cannot help and the delay hides the real fault.
 _PERMANENT_ERRNO = {
     errno.ENOENT,     # the file is gone
@@ -58,13 +76,38 @@ _PERMANENT_ERRNO = {
 }
 
 
+#: A ceiling for a backoff that overflowed. Five minutes is already far past
+#: the point where a card is worth waiting on.
+_MAX_WAIT = 300.0
+
+
+def _bounded_wait(seconds: float) -> float:
+    """Clamp a wait into [0, _MAX_WAIT]. Infinity (a `1e999` or `Infinity`
+    typed into presets.json, or a backoff that overflowed) becomes the cap, so
+    a retry cannot stall a transfer forever. NaN becomes 0: it carries no
+    usable duration, and a typo should not make the transfer wait."""
+    if seconds != seconds:
+        return 0.0
+    return min(max(0.0, seconds), _MAX_WAIT)
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
-    """How hard to try again. `attempts` counts the first try."""
+    """How hard to try again. `attempts` counts the first try.
+
+    Values are clamped rather than rejected. These come out of presets.json,
+    which is a hand-editable file: a nonsensical delay should not raise out of
+    the middle of a transfer, and `time.sleep` raises on a negative argument.
+    """
 
     attempts: int = 3
     delay: float = 2.0
     backoff: float = 1.5
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "attempts", max(1, int(self.attempts)))
+        object.__setattr__(self, "delay", _bounded_wait(float(self.delay)))
+        object.__setattr__(self, "backoff", max(0.0, float(self.backoff)))
 
     @property
     def enabled(self) -> bool:
@@ -74,7 +117,11 @@ class RetryPolicy:
         """Seconds to wait before `attempt` (1-based; attempt 1 never waits)."""
         if attempt <= 1:
             return 0.0
-        return self.delay * (self.backoff ** (attempt - 2))
+        try:
+            return _bounded_wait(self.delay * (self.backoff ** (attempt - 2)))
+        except OverflowError:
+            return _MAX_WAIT
+
 
 
 NO_RETRY = RetryPolicy(attempts=1)
@@ -84,6 +131,12 @@ def is_transient(exc: BaseException) -> bool:
     """Whether this failure has a plausible chance of not recurring."""
     if not isinstance(exc, OSError):
         return False
+    # Both are decided by what raised them, not by an errno, and `Exhausted` is
+    # checked first because it may well be wrapping something transient.
+    if isinstance(exc, Exhausted):
+        return False
+    if isinstance(exc, UnstableRead):
+        return True
     winerror = getattr(exc, "winerror", None)
     if winerror is not None:
         return winerror in _TRANSIENT_WINERROR
