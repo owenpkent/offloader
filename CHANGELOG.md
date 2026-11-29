@@ -293,7 +293,7 @@ project uses [semantic versioning][semver].
 
 - **Pause, resume and cancel from the command line.** `JobControl` has existed
   since the desktop app needed transport buttons, and is checked once per 8 MiB
-  chunk, but the CLI never passed one — so a job started in a terminal could
+  chunk, but the CLI never passed one, so a job started in a terminal could
   only be killed. `--control-file PATH` wires one to a file, and
   `offloader control PATH --pause|--resume|--cancel` drives it from anywhere.
   A file rather than a signal or a keypress because Windows has almost no
@@ -302,7 +302,7 @@ project uses [semantic versioning][semver].
   a job is doing.
 
   The failure modes are the interesting part. The file holds one word;
-  **anything else — empty, garbled, half-written, momentarily locked — is "no
+  **anything else (empty, garbled, half-written, momentarily locked) is "no
   opinion" and leaves the job in the state it is already in**, because
   inferring `cancel` from a damaged control file would let a stray byte stop an
   offload that is nine hours in. `offloader control` writes through a staging
@@ -313,7 +313,7 @@ project uses [semantic versioning][semver].
   "One word" means the whole value, not its first token: `cancel pending
   upload`, the kind of thing an editor or a sync client leaves behind, is
   damaged content and not an instruction to stop. Contents that are not valid
-  UTF-8 are damage too — that raises a `UnicodeDecodeError` rather than an
+  UTF-8 are damage too: that raises a `UnicodeDecodeError` rather than an
   `OSError`, so it used to abort the checkpoint instead of being read as no
   opinion.
 
@@ -322,7 +322,7 @@ project uses [semantic versioning][semver].
   drive and which is not; `offloader offload --timeline ...` copies the
   difference, with the same verified copy, checksums and reports as a card.
   Timelines are read with OpenTimelineIO (`pip install "offloader[timeline]"`),
-  covering FCP 7 XML, FCPXML, EDL, AAF and `.otio` — but trusted with media
+  covering FCP 7 XML, FCPXML, EDL, AAF and `.otio`, but trusted with media
   references only, never with structure: on the file this was measured
   against, the adapter recovered all 334 references exactly while reporting
   29.97 fps and 12 audio tracks for a sequence that declares 24 and 23. See
@@ -337,7 +337,7 @@ project uses [semantic versioning][semver].
   resolve normally and are not copied again, which on that job avoided 1.4 GB
   of transfer and, more to the point, avoided manufacturing 32 filename
   collisions on a drive that had none. A camera original may be satisfied by a
-  proxy already on the drive, but only where the frame counts agree — a proxy
+  proxy already on the drive, but only where the frame counts agree: a proxy
   one frame short moves every edit point after it.
 
   A `file:` URL keeps its leading slash unless a drive letter follows it.

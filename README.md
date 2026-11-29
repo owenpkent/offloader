@@ -166,7 +166,7 @@ restarting the file. A cancel keeps every finished file and discards the one in
 flight, which never had its real name.
 
 The file holds one word: `run`, `pause` or `cancel`. Deleting it releases the
-job. **Anything else is "no opinion" and leaves the job exactly as it is** —
+job. **Anything else is "no opinion" and leaves the job exactly as it is**:
 empty, garbled, half-written, or momentarily unreadable because another process
 has it open. That asymmetry is deliberate: inferring `cancel` from a damaged
 control file would let a stray byte stop an offload that is nine hours in, and
