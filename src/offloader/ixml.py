@@ -44,6 +44,9 @@ _MAX_CHUNKS = 512
 #: iXML is a few KB in practice. The cap is what stops a corrupt size field
 #: from turning a metadata read into a gigabyte allocation.
 _MAX_IXML_BYTES = 1 << 20
+_U32 = (1 << 32) - 1
+#: The fixed part of `bext`; CodingHistory after it is variable length.
+_BEXT_FIXED_BYTES = 602
 
 #: Offsets into the `bext` chunk, from EBU Tech 3285.
 _BEXT_DESCRIPTION = (0, 256)
@@ -208,9 +211,12 @@ def parse_ixml(text: str) -> SoundInfo | None:
         info.drop_frame = flag == "DF"
         info.sample_rate_hz = _int(_text(speed, "FILE_SAMPLE_RATE"))
 
-        high = _int(_text(speed, "TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI")) or 0
+        high = _int(_text(speed, "TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI"))
         low = _int(_text(speed, "TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_LO"))
-        if low is not None:
+        if high is None:
+            high = 0
+        # Each half is an unsigned 32-bit field; anything else is garbage.
+        if low is not None and 0 <= high <= _U32 and 0 <= low <= _U32:
             # The count is split across two fields because it does not fit in
             # one: at 48 kHz a day is a little over 4.1 billion samples.
             info.samples_since_midnight = (high << 32) | low
@@ -275,9 +281,9 @@ def read_sound_info(path: Path) -> SoundInfo | None:
                     handle.seek(payload)
                     info = parse_ixml(_decode(handle.read(size)))
                 elif name == b"bext" and bext is None:
-                    if 0 < size <= 4096:
+                    if size > 0:
                         handle.seek(payload)
-                        bext = handle.read(size)
+                        bext = handle.read(min(size, _BEXT_FIXED_BYTES))
 
                 if info is not None and bext is not None:
                     break
@@ -309,5 +315,9 @@ def timecode_of(info: SoundInfo | None, fallback_rate_hz: int | None = None) -> 
         return None
 
     seconds = info.samples_since_midnight / sample_rate
-    frames = int(round(seconds * rate))
+    # The start is the frame that contains the first sample, so floor; the
+    # epsilon absorbs float error at an exact frame boundary.
+    frames = math.floor(seconds * rate + 1e-9)
+    if seconds >= 86400:
+        return None
     return format_timecode(frames, rate, info.drop_frame)

@@ -46,6 +46,40 @@ def test_collision_without_index_gets_a_suffix():
     assert naming.build("{card}", card, when=WHEN, taken=["A001", "A001-2"]) == "A001-3"
 
 
+def test_the_identity_is_the_name_before_the_suffix_for_a_taken_one():
+    taken: list[str] = []
+    names = []
+    for _ in range(3):
+        name, identity = naming.build_with_identity(
+            "{card}", Path("A001"), when=WHEN, taken=taken)
+        assert identity == "A001"
+        assert naming.build("{card}", Path("A001"), when=WHEN, taken=taken) == name
+        names.append(name)
+        taken.append(name)
+    assert names == ["A001", "A001-2", "A001-3"]
+
+
+def test_a_card_whose_own_name_ends_in_a_number_keeps_it_as_its_identity():
+    """Nothing in `A001-2` says whether the queue appended the `-2`. Taking
+    it back off made this card's first run `A001` and its rerun `A001-2`,
+    two different jobs."""
+    card = Path("A001-2")
+    assert naming.build_with_identity("{card}", card, when=WHEN) == (
+        "A001-2", "A001-2")
+    assert naming.build_with_identity(
+        "{card}", card, when=WHEN, taken=["A001-2"]) == ("A001-2-2", "A001-2")
+
+
+def test_each_index_of_an_indexed_template_is_its_own_identity():
+    taken = [f"Shoot-{index:03d}" for index in range(1, 100)]
+    hundredth = naming.build_with_identity(
+        "Shoot-{index}", Path("A001"), when=WHEN, taken=taken)
+    assert hundredth == ("Shoot-100", "Shoot-100")
+    assert naming.build_with_identity(
+        "Shoot-{index}", Path("A001"), when=WHEN,
+        taken=taken + ["Shoot-100"]) == ("Shoot-101", "Shoot-101")
+
+
 def test_collision_check_is_case_insensitive():
     # Windows and exFAT both fold case; two jobs must not share a report folder.
     assert naming.build("{card}", Path("A001"), when=WHEN, taken=["a001"]) == "A001-2"
@@ -59,9 +93,9 @@ def test_volume_label_falls_back_to_folder_name():
 
 def test_card_token_prefers_the_volume_label_for_a_bare_root():
     """A card offloaded from its root has no folder name; what the operator
-    calls it is the volume label — A003, not a drive letter.
+    calls it is the volume label, A003, not a drive letter.
 
-    Uses each platform's own root: "E:/" is only a root on Windows — on POSIX
+    Uses each platform's own root: "E:/" is only a root on Windows, on POSIX
     it is a relative path whose *name* is "E:", which is exactly the case the
     folder name should win."""
     root = Path("C:/") if os.name == "nt" else Path("/")

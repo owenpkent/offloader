@@ -62,7 +62,7 @@ offloader info
 
 ## Quick start
 
-Offload a card to two destinations, verifying both off the platter:
+Offload a card to two destinations, reading both back to verify them:
 
 ```sh
 offloader offload \
@@ -123,7 +123,7 @@ offloader verify D:\video\080426\A001
 | `--originals-first` | copy in plain tree order instead |
 | `--replace-existing` | let a copy replace an existing destination file whose content differs; by default that file is kept and the copy fails (offload only; in the app, *Replace existing files whose content differs* under Options) |
 | `--paranoid` | read each source file twice and compare (offload only) |
-| `--retries N` | attempts per failing read on a transient error (default 3, 1 disables) |
+| `--retries N` | attempts on a transient error, for a failing read, a whole-file retry after a failed write, and a verify reread (default 3, 1 disables) |
 | `--retry-wait SECONDS` | pause before the first retry, backing off after (default 2) |
 | `--no-probe` | skip ffprobe metadata and thumbnails |
 | `--quiet` | suppress progress |
@@ -166,7 +166,7 @@ restarting the file. A cancel keeps every finished file and discards the one in
 flight, which never had its real name.
 
 The file holds one word: `run`, `pause` or `cancel`. Deleting it releases the
-job. **Anything else is "no opinion" and leaves the job exactly as it is** —
+job. **Anything else is "no opinion" and leaves the job exactly as it is**:
 empty, garbled, half-written, or momentarily unreadable because another process
 has it open. That asymmetry is deliberate: inferring `cancel` from a damaged
 control file would let a stray byte stop an offload that is nine hours in, and
@@ -252,14 +252,16 @@ destination, including any that failed (recorded with no checksum when none
 could be taken), so a destination missing a clip fails here; every manifest
 under the folder is checked, earlier runs' included. An entry a failed run could
 not hash is reported as superseded, and stops failing, once a newer manifest for
-the same destination lists that file with a hash that still matches; a hashed
-entry is never superseded. See
+the same destination lists that file with a hash that still matches and the
+same source size and modification date; a hashed entry is never superseded. See
 [`docs/data-safety.md`](docs/data-safety.md#a-manifest-lists-what-did-not-arrive).
+Given a folder, an entry pointing outside it fails as `OUTSIDE` and is not read;
+name the manifest file to verify it wherever its paths point.
 `--allow-cache` skips the page-cache eviction: faster, and may verify memory
 rather than the device.
 
 For an ASC MHL history it also recomputes the directory content and structure
-hashes, which is the only check that catches a rename or a moved file — every
+hashes, which is the only check that catches a rename or a moved file, every
 file involved still hashes exactly as recorded. See
 [`docs/ascmhl.md`](docs/ascmhl.md#directory-hashes).
 
@@ -271,14 +273,14 @@ file involved still hashes exactly as recorded. See
 | `source-only` | hashes the source as it is read and the bytes as they are written | corruption in transit |
 | `full` (default) | additionally re-reads each destination file off disk and hashes it | the above, plus bad media and lying write caches |
 
-`full` is the honest one — the only mode that proves what is actually on the
-destination — which is why it is the default. The cost is one extra read of
+`full` is the honest one, the only mode that proves what is actually on the
+destination, which is why it is the default. The cost is one extra read of
 each copy at the destination's own speed: a fast SSD destination adds a few
 percent to the job, a spinning disk can approach doubling it. `source-only`
 is there for the run that is racing a deadline.
 
 `--paranoid` is orthogonal to all three. Every mode above compares against the
-source's checksum, which is computed from whatever the read returned — so a read
+source's checksum, which is computed from whatever the read returned, so a read
 that hands back wrong bytes *without raising* produces a destination that
 faithfully matches a corrupted source and verifies clean everywhere. Reading the
 source a second time is the only thing that sees it. It costs a full extra pass,
@@ -290,9 +292,13 @@ which is why it is opt-in. See
 - **PDF** — the parity target. Header summary, one banded row per clip with a
   four-frame contact sheet and metadata, then a full source/destination listing
   with per-file verdicts.
-- **CSV** — one row per source/destination pair, with checksums, media
+- **CSV**: one row per source/destination pair, with checksums, media
   metadata, the slate from whichever department wrote it (camera or sound), and
-  status. For spreadsheets and ingest scripts.
+  status. For spreadsheets and ingest scripts. A text cell that begins with
+  `=`, `+`, `-`, `@`, a tab or a carriage return (a filename off a card can)
+  is written with a leading apostrophe so a spreadsheet shows it as text
+  instead of running it as a formula; a script reading the CSV will see that
+  apostrophe. Numbers and the header row are unchanged.
 - **MHL** — Media Hash List 1.1, paths relative to the file's own directory so
   it travels with the media. Written per destination.
 - **ASC MHL** — the format the ASC publishes and ARRI recommends. A numbered
@@ -319,12 +325,12 @@ under a percent of the runtime.
 
 It also improves the contact sheet. Thumbnails for an original ffmpeg cannot
 decode are borrowed from the matching proxy, and the proxy is looked for at the
-destination before the source — so with the proxies already down, that read
+destination before the source, so with the proxies already down, that read
 comes off the destination disk instead of competing with the copy for the card.
 
 **This is ordering only.** The same files are copied either way, and the report
 is sorted back into tree order before it is written, so the paperwork is
-identical whichever way the job ran — a contact sheet that opened with the
+identical whichever way the job ran: a contact sheet that opened with the
 proxy folder and buried the clips would be a worse report bought with a faster
 transfer.
 
@@ -364,9 +370,12 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   summary grid exactly four rows, so on a card with no picture the `Video
   Files` cell becomes `Audio Files`. `Video Files: 0` is the one number on such
   a page that tells the reader nothing.
-- **Format reads as sound.** `WAVE · 48 kHz · 24-bit · 2 ch` instead of a
-  resolution and frame rate. A clip's audio line is left exactly as the
-  reference renders it, so picture reports still match ShotPut digit for digit.
+- **The format line has no picture in it.** A sound file's line shows its
+  container (`WAVE`) with no resolution, codec or frame rate, and
+  the audio detail (`LINEAR PCM   48 kHz   24-bit`) sits on the track line. A
+  clip's audio line is left exactly as the reference renders it, so picture
+  reports still match ShotPut digit for digit. See
+  [`docs/report-layout.md`](docs/report-layout.md).
 - **The slate comes off the iXML.** Scene, take, sound roll, the mixer's note,
   the circled-take flag and what each track was are read straight out of the
   `iXML` chunk, which ffprobe does not surface at all. The report reads
@@ -385,8 +394,8 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   the filmstrip glyph in place of the contact sheet.
 
 The CSV gains `Audio Codec`, `Audio Channels`, `Sample Rate (Hz)`, `Bit Depth`,
-`Recorder`, `Project`, `Track Names` and `Note` columns, blank for files that
-carry none of it. The existing `Reel`, `Scene`, `Take` and `Good Take` columns
+`Recorder`, `Project`, `Track Names` and `Note` columns, appended after `Companion Of` so existing
+columns keep their positions, and blank for files that carry none of it. The existing `Reel`, `Scene`, `Take` and `Good Take` columns
 are filled from whichever department wrote the slate: a sound roll lands in
 `Reel`, and a circled take reads as a good take, so one column means one thing
 whichever cart the card came off.
@@ -395,7 +404,7 @@ whichever cart the card came off.
 
 The copy engine has never been camera-specific: it streams the source once,
 checksums it, writes N destinations in the same pass, evicts the page cache and
-reads each copy back off the platter. Everything that made this a *camera* tool
+reads each copy back. Everything that made this a *camera* tool
 — ffprobe metadata, contact-sheet thumbnails, the BRAW container check — sits in
 a layer above it.
 
@@ -413,7 +422,7 @@ offloader offload \
 ```
 
 Nothing is treated as a clip, ffmpeg is never invoked, and the run does not need
-it installed — including the sidecar and proxy grouping above, which links a
+it installed, including the sidecar and proxy grouping above, which links a
 file to the clip it belongs to by stem and would otherwise announce that
 `capture.xmp` belongs to `capture.h5` on no more evidence than a shared name. What you still get is the whole point of the tool: every byte
 read once and fanned out, both copies verified off disk, a checksum manifest
@@ -436,8 +445,9 @@ What Offloader does that robocopy cannot:
 
 - **Verification.** robocopy has no integrity checking (`/V` is verbose
   logging, not verification): it trusts the OS write path. Offloader checksums
-  every byte as it is read and, with `--verify full`, evicts the page cache and
-  reads each copy back off the platter. A flaky USB bridge or failing cable
+  every byte as it is read and, with `--verify full`, rereads each copy after
+  evicting the page cache (see [`docs/data-safety.md`](docs/data-safety.md) for
+  the limits). A flaky USB bridge or failing cable
   that corrupts data in transit passes robocopy and fails Offloader.
 - **Manifests.** CSV, MHL and ASC MHL are written beside every copy, so anyone
   can re-verify the tree months later without the source. robocopy leaves
@@ -463,8 +473,8 @@ recorded under "Not planned" in [`ROADMAP.md`](ROADMAP.md)):
 So the rule of thumb: replication or sync on trusted hardware, use robocopy. A
 one-way transfer of data you cannot get back, use Offloader. (Using robocopy
 *inside* Offloader as the copy loop was measured and rejected: it copies faster
-but emits no checksums, so the verified workflow it implies costs two extra
-passes over the data. See [`docs/performance.md`](docs/performance.md).)
+but emits no checksums, so the verified workflow it implies costs one extra
+read of the source compared with `--verify full`. See [`docs/performance.md`](docs/performance.md).)
 
 ## The desktop app
 
@@ -485,14 +495,14 @@ Two modes, switched from the header:
 
 ![Simple mode: source, destinations and options on one screen](docs/images/app-simple-mode.png)
 
-A preset is edited in three blocks — what it is, how it copies, what paperwork
+A preset is edited in three blocks, what it is, how it copies, what paperwork
 it leaves:
 
 <img src="docs/images/app-preset-editor.png"
      alt="The preset editor, grouped into Preset, Copying and Reports" width="430">
 
 Both carry a **Copy proxies before the originals** checkbox, on by default. It
-changes only what moves first, never what is copied or how the report reads —
+changes only what moves first, never what is copied or how the report reads:
 see [Proxies first](#proxies-first).
 
 Down the left is the **drive panel**: every mounted volume with a capacity bar
@@ -538,7 +548,9 @@ The short version:
   by the engine, so the CLI, GUI and library callers cannot disagree about it.
 - Files are written under a `.offloader-partial` name and only moved into place
   once complete and verified. A failed or interrupted copy never damages what
-  was already there and never leaves a plausible-looking filename.
+  was already there and never leaves a plausible-looking filename. A source
+  file already named like that is a leftover, and is reported rather than
+  copied.
 - `--verify full` evicts each file from the page cache before reading it back,
   because a read straight after a write is otherwise served from memory and
   proves nothing about the device.
@@ -615,7 +627,11 @@ write_pdf(job, Path("D:/video/A001/A001_Reports/JobReport.pdf"))
 
 `engine.run` returns a `Job`, which is the single input every report writer
 takes. `engine.rescan` builds the same structure from an existing tree, which is
-what makes the report layer testable without moving bytes.
+what makes the report layer testable without moving bytes. A rescan reads the
+destination back: it hashes the bytes, marks a copy Verified only on a match,
+records a missing file as failed ("missing at destination"), and labels the job
+Full verification only when every present destination was hashed.
+`offloader report` exits 1 if any file failed.
 
 ## Development
 
@@ -627,7 +643,7 @@ ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-989 tests at 87% line coverage. They cover formatting against the reference's
+1454 tests at 87% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,

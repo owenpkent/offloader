@@ -50,7 +50,7 @@ _TRANSIENT_WINERROR = {
 class UnstableRead(OSError):
     """Two reads of the same bytes disagreed.
 
-    The operating system reported no error at all — this is only visible to a
+    The operating system reported no error at all, this is only visible to a
     caller that read twice and compared. It is still the marginal-media signal,
     and deserves the same second attempt, so it is transient by construction.
     """
@@ -81,6 +81,16 @@ _PERMANENT_ERRNO = {
 _MAX_WAIT = 300.0
 
 
+def _bounded_wait(seconds: float) -> float:
+    """Clamp a wait into [0, _MAX_WAIT]. Infinity (a `1e999` or `Infinity`
+    typed into presets.json, or a backoff that overflowed) becomes the cap, so
+    a retry cannot stall a transfer forever. NaN becomes 0: it carries no
+    usable duration, and a typo should not make the transfer wait."""
+    if seconds != seconds:
+        return 0.0
+    return min(max(0.0, seconds), _MAX_WAIT)
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     """How hard to try again. `attempts` counts the first try.
@@ -96,7 +106,7 @@ class RetryPolicy:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "attempts", max(1, int(self.attempts)))
-        object.__setattr__(self, "delay", max(0.0, float(self.delay)))
+        object.__setattr__(self, "delay", _bounded_wait(float(self.delay)))
         object.__setattr__(self, "backoff", max(0.0, float(self.backoff)))
 
     @property
@@ -108,7 +118,7 @@ class RetryPolicy:
         if attempt <= 1:
             return 0.0
         try:
-            return max(0.0, self.delay * (self.backoff ** (attempt - 2)))
+            return _bounded_wait(self.delay * (self.backoff ** (attempt - 2)))
         except OverflowError:
             return _MAX_WAIT
 

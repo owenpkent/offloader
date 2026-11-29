@@ -411,6 +411,7 @@ def test_control_command_writes_each_state(tmp_path: Path, capsys):
     from offloader import cli
 
     path = tmp_path / "job.control"
+    path.write_bytes(b"run\n")           # a job made it; the command never does
     for flag, word in (("--pause", "pause"), ("--resume", "run"),
                        ("--cancel", "cancel")):
         assert cli.main(["control", str(path), flag]) == 0
@@ -433,6 +434,7 @@ def test_control_command_writes_atomically(tmp_path: Path):
     from offloader import cli
 
     path = tmp_path / "job.control"
+    path.write_bytes(b"run\n")
     cli.main(["control", str(path), "--pause"])
     assert not list(tmp_path.glob("*.writing")), "staging file left behind"
     assert path.read_text(encoding="utf-8").strip() == "pause"
@@ -768,3 +770,154 @@ def test_cancel_during_the_existing_file_check_records_the_missing_copy(
     assert (first / "clip.mov").exists()
     assert existing.read_bytes() == original
     assert not list(tmp_path.rglob("*.offloader-partial"))
+
+
+def test_a_cancelled_destination_never_verifies_from_its_manifests(
+    tmp_path: Path,
+):
+    """The cancelled copy was discarded. Its manifests must still list the
+    file, or they read as complete and verify passes a destination missing a
+    clip, and ASC MHL must label it failed rather than as an original hash.
+    Verifying the cancelled destination fails; the completed one passes."""
+    from offloader import ascmhl, verify
+    from offloader.reports.mhl import write_mhl
+
+    card = _one_file_card(tmp_path)
+    first, second = tmp_path / "d1", tmp_path / "d2"
+    control = engine.JobControl()
+    verifies: list[str] = []
+
+    def progress(event: engine.ProgressEvent) -> None:
+        if event.stage == "verify":
+            verifies.append(event.file_name)
+            if len(verifies) == 2:
+                control.cancel()
+
+    job = engine.run(
+        card, _options(tmp_path, destinations=[first, second],
+                       verification=VerificationMode.FULL),
+        progress, control)
+    assert job.files[0].destinations[1].status is FileStatus.CANCELLED
+    assert not (second / "clip.mov").exists()
+
+    mhl_a = write_mhl(job, first / "a.mhl", destination_index=0)
+    mhl_b = write_mhl(job, second / "b.mhl", destination_index=1)
+    assert "clip.mov" in mhl_b.read_text("utf-8")
+    assert verify.verify_manifest(mhl_a).passed
+    assert not verify.verify_manifest(mhl_b).passed
+
+    ascmhl.write_manifest(job, first, destination_index=0)
+    ascmhl.write_manifest(job, second, destination_index=1)
+    asc_b = "".join(p.read_text("utf-8") for p in (second / "ascmhl").glob("*.mhl"))
+    assert "clip.mov" in asc_b
+    assert 'action="failed"' in asc_b
+    assert 'action="original"' not in asc_b
+    for manifest in (first / "ascmhl").glob("*.mhl"):
+        assert verify.verify_manifest(manifest).passed
+    for manifest in (second / "ascmhl").glob("*.mhl"):
+        assert not verify.verify_manifest(manifest).passed
+
+
+# ------------------------------------------------ `offloader control` targets
+
+def _control_cli(*argv: str) -> int:
+    from offloader import cli
+
+    return cli.main(["control", *argv])
+
+
+def test_control_command_refuses_a_file_that_is_not_a_control_file(
+    tmp_path: Path, capsys,
+):
+    """A mistyped PATH naming a camera original must not become `cancel`."""
+    from offloader import cli
+
+    clip = tmp_path / "A001C002.mov"
+    clip.write_bytes(_CLIP)
+
+    for flag in ("--pause", "--resume", "--cancel"):
+        code = _control_cli(str(clip), flag)
+        assert code == cli.EXIT_REFUSED
+        assert clip.read_bytes() == _CLIP
+        assert "control file" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.writing"))
+
+
+def test_control_command_refuses_a_directory(tmp_path: Path):
+    from offloader import cli
+
+    assert _control_cli(str(tmp_path), "--cancel") == cli.EXIT_REFUSED
+    assert not list(tmp_path.iterdir())
+
+
+def test_control_command_refuses_a_missing_path_without_creating_it(
+    tmp_path: Path, capsys,
+):
+    from offloader import cli
+
+    path = tmp_path / "typo" / "job.control"
+
+    assert _control_cli(str(path), "--cancel") == cli.EXIT_ERROR
+    assert not path.exists()
+    assert not path.parent.exists()
+    assert "no control file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("before", [b"", b"run\n", b"pause\n"])
+def test_control_command_still_drives_a_real_control_file(
+    tmp_path: Path, before: bytes,
+):
+    path = tmp_path / "job.control"
+    path.write_bytes(before)
+
+    assert _control_cli(str(path), "--cancel") == 0
+
+    assert path.read_text(encoding="utf-8").strip() == "cancel"
+
+# ---------------------------------- nothing is written before every refusal
+
+def test_control_path_that_is_an_empty_destination_target_is_left_alone(
+    tmp_path: Path,
+):
+    """An existing zero-byte copy passes claim()'s own rule (empty is fine),
+    so claim() used to write `run` into it before the engine's target check
+    refused the job."""
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    target = dest / "clip.mov"
+    target.write_bytes(b"")
+
+    code = _offload_with_control(card, dest, target)
+
+    assert code != 0
+    assert target.read_bytes() == b""
+    assert (card / "clip.mov").read_bytes() == _CLIP
+
+
+def test_library_run_claims_only_after_every_check_has_passed(tmp_path: Path):
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    target = dest / "clip.mov"
+    target.write_bytes(b"")
+
+    with pytest.raises(engine.UnsafeControlFile):
+        engine.run(card, _options(tmp_path),
+                   control=engine.FileControl(target, claim_on_run=True))
+
+    assert target.read_bytes() == b""
+
+
+def test_guard_refuses_a_control_path_inside_a_search_root(tmp_path: Path):
+    library = tmp_path / "library"
+    library.mkdir()
+    cut = tmp_path / "cut.xml"
+    cut.write_text("x", encoding="utf-8")
+    control = engine.FileControl(library / "job.control")
+
+    with pytest.raises(engine.UnsafeControlFile, match="search root"):
+        control.guard(cut, [], [tmp_path / "dest"], [library])
+
+    control_outside = engine.FileControl(tmp_path / "job.control")
+    control_outside.guard(cut, [], [tmp_path / "dest"], [library])

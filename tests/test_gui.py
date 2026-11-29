@@ -26,7 +26,7 @@ from offloader.gui.queue_view import QueuePanel  # noqa: E402
 from offloader.gui.simple_mode import SimpleModePanel  # noqa: E402
 from offloader.gui.widgets import DestinationList, SourceDropZone  # noqa: E402
 from offloader.gui.worker import JobState, QueueController  # noqa: E402
-from offloader.models import VerificationMode  # noqa: E402
+from offloader.models import Profile, VerificationMode  # noqa: E402
 from offloader.presets import Preset, PresetStore  # noqa: E402
 
 
@@ -179,6 +179,9 @@ def test_auto_naming_avoids_collisions(qapp, controller, source_tree, tmp_path):
 
     assert first.name == source_tree.name
     assert second.name != first.name
+    # Two entries for one card are still one job, and say so in the manifest.
+    assert first.identity == second.identity == source_tree.name
+    assert controller.enqueue(source_tree, preset, "Given").identity == "Given"
 
 
 def test_a_failing_job_surfaces_its_error(qapp, controller, source_tree, tmp_path):
@@ -440,7 +443,7 @@ def test_rate_is_windowed_not_a_lifetime_average(monkeypatch):
         item.bytes_done += 100_000_000
         item.record_progress(item.bytes_done)
 
-    lifetime = item.bytes_done / item.elapsed          # 50 MB/s — the old lie
+    lifetime = item.bytes_done / item.elapsed          # 50 MB/s, the old lie
     windowed = item.rate_bytes_per_sec
     assert windowed == pytest.approx(100_000_000, rel=0.05)
     assert windowed > 1.8 * lifetime
@@ -550,3 +553,38 @@ def test_active_summary_promotes_stage_file_and_rate(monkeypatch):
 
     item.state = JobState.PAUSED
     assert queue_view._active_summary(item).startswith("Paused")
+
+
+def test_enqueue_of_a_named_folder_never_queries_the_volume(
+        qapp, controller, source_tree, tmp_path, monkeypatch):
+    """volume_label is a synchronous GetVolumeInformationW; on a network
+    source that freezes the UI thread, so a folder with a name must not ask."""
+    from offloader import volumes
+    from offloader.gui import worker as worker_mod
+
+    calls: list = []
+
+    def spy(path):
+        calls.append(path)
+        return "LABEL"
+
+    monkeypatch.setattr(volumes, "volume_label", spy)
+    monkeypatch.setattr(worker_mod, "volume_label", spy, raising=False)
+    controller._auto_start = False
+    item = controller.enqueue(source_tree, _preset(tmp_path, naming_template="{card}"))
+
+    assert item.name == source_tree.name
+    assert calls == []
+
+
+def test_proxies_checkbox_is_disabled_under_the_data_profile(qapp, tmp_path):
+    panel = SimpleModePanel()
+    panel._profile.setCurrentIndex(panel._profile.findData(Profile.DATA.value))
+    assert not panel._proxies_first.isEnabled()
+    panel._profile.setCurrentIndex(panel._profile.findData(Profile.MEDIA.value))
+    assert panel._proxies_first.isEnabled()
+
+    editor = PresetEditor(Preset(name="d", profile=Profile.DATA))
+    assert not editor._proxies_first.isEnabled()
+    editor._profile.setCurrentIndex(editor._profile.findData(Profile.MEDIA.value))
+    assert editor._proxies_first.isEnabled()

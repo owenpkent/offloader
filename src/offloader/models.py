@@ -48,8 +48,10 @@ class VerificationMode(str, Enum):
     #: Hash the source while reading and hash the bytes as they are written.
     #: Catches corruption in transit but trusts the destination's own cache.
     SOURCE_ONLY = "source-only"
-    #: Re-open each destination file and hash it off the platter after the
-    #: copy completes. Slower, and the only mode that proves what's on disk.
+    #: Re-open each destination file and hash it again, with the page cache
+    #: evicted, after the copy completes. Slower, and the only mode that reads
+    #: the destination back (see docs/data-safety.md for what that cannot prove
+    #: past a drive or controller cache).
     FULL = "full"
 
     @property
@@ -276,12 +278,20 @@ class FileEntry:
 
 @dataclass
 class ScanProblem:
-    """A directory under the source that the scan could not list."""
+    """A directory under the source whose files the scan did not reach.
+
+    Either it could not be listed, or it is a symlink or junction that was
+    deliberately not entered (`link`). Both leave files out of the job, so
+    both fail it and both get an unhashed manifest entry.
+    """
 
     path: Path
     error: str
+    link: bool = False
 
     def describe(self) -> str:
+        if self.link:
+            return f"{self.path} is a symbolic link or junction and was not followed"
         return f"could not list {self.path}: {self.error}"
 
 
@@ -343,6 +353,11 @@ class Job:
     #: manifests can list them unhashed instead of reading as complete, and
     #: counted in the summary of a cancelled job.
     not_attempted: list[Path] = field(default_factory=list)
+    #: The job's own name, where `name` carries a `-2` the queue added to
+    #: tell two entries for one card apart (`naming.build_with_identity`).
+    #: None when the name was never disambiguated, which is every CLI job.
+    #: Keyword-only, so the fields after it keep their positions.
+    identity: str | None = field(default=None, kw_only=True)
     #: For a selection (a timeline offload), each source's path beneath every
     #: destination root, as the selector laid it out. Empty for a scanned
     #: card, whose layout is derived from `source_root`. Needed to say where a
@@ -361,6 +376,13 @@ class Job:
     #: it keeps the job from reading as a plain "Verified": a later `verify`
     #: depends on the manifest that is missing.
     report_failures: list[str] = field(default_factory=list)
+
+    @property
+    def recorded_name(self) -> str:
+        """The name manifests record for this job: its identity, so a rerun
+        the queue renamed `A001-2` still names the job `A001`. `verify` ties
+        a rerun to the entries only a job name can answer by this name."""
+        return self.identity or self.name
 
     @property
     def reports_folder(self) -> str:
@@ -495,7 +517,13 @@ class Job:
         if self.unresolved:
             return "Incomplete"
         if self.verification is VerificationMode.NONE:
-            return "Copied"
+            # Nothing was checked, so "Copied" has to mean every file was
+            # actually copied. No files, or any file skipped on size alone,
+            # is incomplete here exactly as it is in the verified modes: one
+            # copied file must not speak for nine that nobody read.
+            if self.files and all(f.status is FileStatus.COPIED for f in self.files):
+                return "Copied"
+            return "Incomplete"
         if all(f.status is FileStatus.VERIFIED for f in self.files) and self.files:
             return "Verified"
         return "Incomplete"

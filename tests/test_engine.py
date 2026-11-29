@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from offloader import companions, engine, hashers
-from offloader.models import FileStatus, VerificationMode
+from offloader.models import FileStatus, Profile, VerificationMode
 
 
 def _options(tmp_path: Path, **overrides) -> engine.OffloadOptions:
@@ -151,10 +151,39 @@ def test_rescan_describes_a_tree_without_copying(source_tree: Path, tmp_path: Pa
                for f in job.files for d in f.destinations)
 
 
+def test_rescan_hashes_destination_bytes_before_saying_verified(
+        source_tree: Path, tmp_path: Path):
+    engine.run(source_tree, _options(tmp_path))
+    victim = next(p for p in (tmp_path / "dest").rglob("*") if p.is_file())
+    data = bytearray(victim.read_bytes())
+    data[0] ^= 0xFF
+    victim.write_bytes(bytes(data))
+
+    job = engine.rescan(source_tree, [tmp_path / "dest"], _options(tmp_path))
+
+    statuses = {d.path: d.status for f in job.files for d in f.destinations}
+    assert statuses[victim] is FileStatus.FAILED
+    assert sum(s is FileStatus.VERIFIED for s in statuses.values()) == 2
+    assert job.verification is VerificationMode.FULL
+
+
+def test_rescan_does_not_claim_verification_it_did_not_do(
+        source_tree: Path, tmp_path: Path):
+    # With no destination given the source is its own destination: nothing
+    # was read back, so neither the job nor the file may say verified.
+    job = engine.rescan(source_tree, [], _options(tmp_path))
+    assert job.verification is VerificationMode.NONE
+    assert all(d.status is FileStatus.COPIED
+               for f in job.files for d in f.destinations)
+
+
 def test_rescan_flags_a_missing_destination(source_tree: Path, tmp_path: Path):
     job = engine.rescan(source_tree, [tmp_path / "never-written"], _options(tmp_path))
-    assert all(d.status is FileStatus.SKIPPED
+    assert all(d.status is FileStatus.FAILED and d.checksum is None
+               and d.error == "missing at destination"
                for f in job.files for d in f.destinations)
+    assert job.verification is VerificationMode.NONE
+    assert job.final_status == "Failed"
 
 
 # ------------------------------------------------------- overlapped read-ahead
@@ -417,7 +446,7 @@ def test_a_reader_that_will_not_close_still_delivers_the_sentinel(tmp_path: Path
                                                                   monkeypatch):
     """REGRESSION. The reader thread owes its consumer an end-of-file sentinel.
     Closing the source runs on the way out, including out of a failure, so a
-    close that raises must not skip it — the consumer would block on get()
+    close that raises must not skip it, the consumer would block on get()
     forever and the copy would hang instead of reporting the real error."""
     import builtins
     import threading
@@ -508,3 +537,45 @@ def test_a_clip_separated_from_its_sidecar_is_a_warning(tmp_path: Path,
 def test_a_clean_offload_says_nothing_about_companions(tmp_path: Path):
     job = engine.run(_card_with_sidecar(tmp_path), _options(tmp_path))
     assert not any("belongs with it" in w for w in job.warnings)
+
+
+def test_data_profile_keeps_tree_order_even_with_proxies_first(proxy_card: Path,
+                                                              tmp_path: Path):
+    """REGRESSION. Proxy hoisting is a camera-card idea; a generic data tree
+    that happens to hold a folder called Proxy must copy in tree order."""
+    moved = _transferred(proxy_card, tmp_path, profile=Profile.DATA,
+                         proxies_first=True)
+    assert moved == ["C001.braw", "C002.braw", "C003.braw",
+                     "C001.mp4", "C002.mp4", "C003.mp4"]
+
+
+def test_the_job_identity_fields_do_not_shift_positional_arguments(tmp_path: Path):
+    """`job_identity` was added between `job_name` and `thumbnail_dir`. A
+    caller passing ten positional arguments then found its thumbnail folder
+    taken for the job's identity, and written into the manifest as its name.
+    Both new fields are keyword-only, so every position is what it was."""
+    import dataclasses
+
+    from offloader.models import Job
+
+    thumbs = tmp_path / "thumbs"
+    options = engine.OffloadOptions(
+        [tmp_path / "dst"], "xxh64", VerificationMode.FULL, 0, (), True, False,
+        True, "A001", thumbs)
+    assert options.thumbnail_dir == thumbs
+    assert options.job_name == "A001"
+    assert options.job_identity is None
+
+    def positional(cls) -> list[str]:
+        return [f.name for f in dataclasses.fields(cls) if f.init and not f.kw_only]
+
+    assert positional(engine.OffloadOptions)[8:11] == [
+        "job_name", "thumbnail_dir", "extra_probe"]
+    assert "identity" not in positional(Job)
+    assert "job_identity" not in positional(engine.OffloadOptions)
+
+    card = tmp_path / "A001"
+    card.mkdir()
+    (card / "C001.mov").write_bytes(b"clip" * 500)
+    job = engine.run(card, options)
+    assert job.name == job.recorded_name == "A001"

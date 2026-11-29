@@ -350,6 +350,24 @@ def test_flat_mode_collision_is_refused_before_anything_moves(tmp_path):
     assert not dest.exists() or not list(dest.rglob("*"))
 
 
+@pytest.mark.parametrize("first, second", [
+    ("clip.MOV", "clip.mov"),
+    ("café.mov", "café.mov"),
+])
+def test_flat_mode_refuses_names_a_case_insensitive_volume_would_merge(
+        tmp_path, monkeypatch, first, second):
+    """`os.path.normcase` is a no-op off Windows, so `A/clip.MOV` and
+    `B/clip.mov` passed the guard on macOS and Linux and landed on one file
+    on an APFS, exFAT or NTFS destination. Pure name comparison, with a
+    non-Windows `normcase` pinned so it runs on any CI."""
+    monkeypatch.setattr(os.path, "normcase", lambda p: p)
+    root = tmp_path / "card"
+    sources = [root / "A" / first, root / "B" / second]
+    with pytest.raises(engine.UnsafeDestination, match="would both be copied"):
+        engine.assert_no_destination_collisions(
+            sources, root, [tmp_path / "dst"], preserve_structure=False)
+
+
 def test_flat_mode_still_works_when_names_do_not_collide(tmp_path):
     """The guard must not cost the ordinary flattening case."""
     source, dest = tmp_path / "card", tmp_path / "dst"

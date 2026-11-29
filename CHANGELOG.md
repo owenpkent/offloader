@@ -46,16 +46,105 @@ runs. Each fix has the reproduction that found it.
   flag or one dropdown away for the run that is racing a deadline. The cost
   is one extra read of each copy at the destination's own read speed.
 - **Jobs offloaded from a card's root are named after the volume label.** A
-  root has no folder name, so the job — and every report named after it —
+  root has no folder name, so the job, and every report named after it,
   was called "Offload". It is now called what the operator calls the card:
   the label, e.g. "A003". Applies to the engine, the queue's naming
   templates (`{card}`), and Simple mode's placeholder.
 - **The PDF's document title carries the route and the date.** A stack of
   reports in a file manager all read "Offload Job Report"; the title is now
-  "A003 Job Report — E:\ → D:\skate video — 2026-08-09".
+  "A003 Job Report, E:\ → D:\skate video, 2026-08-09".
 
 ### Fixed
 
+- **A different card's manifest could clear a failed card's entry.** When
+  card A001 failed a clip and card A002 was offloaded into the same root,
+  A002's clip at the same relative path superseded A001's unhashed entry and
+  `verify` passed with A001's clip never copied. An unhashed entry is now
+  superseded only when both entries record the same source size and
+  modification date. A folder marker, or a file a cancelled job never
+  reached, records neither and is superseded only by a manifest naming the
+  same job. Only an entry with no size or date counts as
+  a folder marker. Which entry is later is judged by the manifest that
+  recorded it, not by the newest generation of the history it was read from.
+  A classic manifest now records the job's own name, without the `-2` the
+  app's queue adds to a second entry for the same card, and names are
+  compared whole.
+- **A cancel and rerun left an ASC MHL history failing `verify`.** A file a
+  cancelled job never reached, or a folder that could not be listed, records
+  no size or date, and a generation recorded no job name to tie the rerun to
+  it. Each generation now names its job as `Job: <name>` in
+  `creatorinfo/comment`, and `verify` uses it inside a history and between a
+  history and a classic manifest. A generation written before this names no
+  job, so its entries of that kind still fail.
+- **An ASC MHL history hid what its earlier generations recorded.** `verify`
+  checked only the newest generation, so a clip an earlier card's run had
+  recorded as failed passed once a second card wrote a generation of its own,
+  and files a `--skip-existing` rerun skipped were never re-hashed. A history
+  is now verified as one view: each path is judged by the latest generation
+  that lists it, each file is hashed once, and an earlier generation that
+  cannot be read is an error. An earlier failure is dropped only for a later
+  hashed record of the same source file, so a different card's clip at the
+  same path does not hide it.
+- **`verify` on a folder could pass on files outside it.** A manifest under
+  `D2` listing `D1`'s files by absolute path or `..` made `verify D2` hash
+  `D1` and pass. Given a folder, an entry resolving outside it now fails as
+  `OUTSIDE` and is not read; a manifest named directly is unconfined. An ASC
+  MHL path must always stay inside its history's root.
+- **The source could become its own "verified" copy.** A destination that
+  named the source in another case on a case-insensitive volume
+  (`/Volumes/a001` for `/Volumes/A001`), or a destination folder that was a
+  junction or symlink into the source, put each staging file beside its clip
+  and then replaced the clip with its own copy, and the job read Verified.
+  Destinations are now compared with the source and with each other by
+  identity as well as by resolved path, and every folder a copy is staged in
+  is checked before anything is written there; a file refused this way fails.
+  The ancestors are taken from the effective path, so a sibling destination
+  spelled `card/../backup` is still accepted while the source spelled with
+  `..` is still refused.
+- **A leftover staging file could be certified and then destroyed.** A
+  source file named `*.offloader-partial` (a leftover on a re-offloaded
+  shuttle drive) was copied under that name, where a later file's staging
+  copy could truncate or delete it after it was reported Verified. Such files
+  are no longer copied; each one found by a scan is named in a job warning.
+  A timeline selection entry whose source or requested name carries the
+  suffix fails at every destination with a reason instead of being skipped,
+  so the job cannot read Verified with a chosen file missing.
+- **A job name could put reports outside the destination.** `--name`, the
+  app's job name and the volume label were joined onto each destination as
+  `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere
+  and `a:b` failed on Windows. Every job name is now sanitized by the engine,
+  with a warning when a typed name had to change.
+- **New reports could land in a copied reports folder on macOS.** The check
+  that keeps a job's reports out of a `<name>_Reports` folder being copied
+  compared names with `normcase`, which folds case on Windows only, so a
+  copied `a001_Reports/` and a job named `A001` shared one folder on APFS. It
+  now uses the flatten collision check's casefolded, NFC-normalized key.
+- **A filename could run as a formula in the CSV report.** A cell starting
+  with `=`, `+`, `-`, `@`, a tab, a carriage return, a line feed or a
+  full-width `=`, `+`, `-` or `@` (a file called
+  `=HYPERLINK(...)`, or media metadata) was evaluated when the CSV was opened
+  in a spreadsheet. Such text cells now carry a leading apostrophe; numbers and
+  the header are unchanged. The `resolve --csv` table gets the same treatment.
+- **The ASC MHL chain file was rebuilt from scratch on every write.** It
+  rehashed whatever generations were on disk, so a generation that had been
+  edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
+  the chain. The chain is now append-only: recorded entries are kept as they
+  were, and a generation that is missing or no longer matches, or a missing
+  chain (rebuilt), adds a job warning. The chain is replaced atomically through
+  a uniquely named, exclusively created temporary file (nothing that already
+  exists is opened or removed), so a failed write keeps the old one. The
+  temporary file is given an existing chain's access before any content: its
+  owner, group, access list and permission bits on POSIX, its access rules on
+  Windows. It is never wider than the chain (on macOS it is created refusing
+  the entries its folder hands down), and the chain is readable by the
+  same people afterwards; where that cannot be reproduced, or an access list
+  cannot be read, the old chain is kept. (On Windows, when the replace may not merge the rules, the update
+  still goes through with the copy of them made when it began, with a
+  warning), and a chain path
+  close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a
+  number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
+  leaves the new generation unrecorded, which is a report failure: the job
+  reads `Verified, reports failed` and the CLI exits 5.
 - **A silent installer `/D=` target was overridden by the registered location.** NSIS
   consumes `/D=` before `.onInit`, so the old `$CMDLINE` check never saw it and
   `setup.exe /S /D=B` reinstalled into the registered location A. An explicit
@@ -97,6 +186,44 @@ runs. Each fix has the reproduction that found it.
   checked first: it may not be inside the source, be a selected timeline file,
   be a destination root, or be where a copy would land, and an existing file is
   only overwritten if it is empty or holds `run`, `pause` or `cancel`.
+- **`.rf64` and `.wave` sound files now get their slate, tracks and
+  timecode.** They were never probed because only `.wav` and `.bwf` were
+  treated as media, although the iXML reader accepts all four.
+- **A `bext` chunk with a long coding history is no longer ignored.** Every
+  field read lives in its fixed first 602 bytes, so a chunk over 4 KB had its
+  recorder, origination time and time reference thrown away.
+- **The CSV's sound columns are appended after `Companion Of`.** They had been
+  inserted mid-row, shifting existing columns for consumers that read by index.
+- **Proxies-first ordering applies to the media profile only.** A generic data
+  transfer keeps tree order, and the option is greyed out under the data
+  profile in Simple mode and the preset editor.
+
+- **A folder marker in a failed run's manifest could never be superseded.** A
+  rerun lists the files inside a folder that could not be listed, never the
+  folder, so the marker kept failing `verify`. A newer manifest now supersedes
+  it when it lists at least one hashed file under the folder and everything it
+  lists there matched.
+
+- **`--verify none` read "Copied" for a run that copied nothing.** An empty
+  source, or a rerun where every file was skipped on size alone, exited `0`.
+  Under `none`, "Copied" now needs at least one file actually copied; the rest
+  are Incomplete (exit `4`), as in the verified modes.
+
+- **An infinite retry wait was never capped.** `Infinity` or `1e999` in
+  presets.json, or a delay times backoff that overflowed, survived the clamp
+  and `time.sleep(inf)` stalled the transfer. Delay and computed wait are now
+  both capped at five minutes; NaN counts as no wait.
+
+- **`report` exited `0` for a job the report called Failed.** It checked only
+  failed files, so an unlistable source folder or a skipped link passed. It now
+  exits `1` whenever the report's verdict is Failed.
+
+- **The duplicate-card warning stopped matching cards offloaded before.** The
+  fingerprint is seeded with the source's folder name (and adds nothing for a
+  drive root, where cards mount). Entries saved by earlier versions are now
+  matched too, through their legacy fingerprint, without rewriting the history
+  file. An empty listing has no fingerprint and never matches a prior offload.
+
 - **`verify` passed a destination whose offload had failed a file.** The
   manifest listed only the files that copied, so a clip that failed was simply
   absent and `verify` said "VERIFIED - safe to erase the source". MHL and ASC
@@ -129,7 +256,9 @@ runs. Each fix has the reproduction that found it.
 - **A junction listed before its target claimed the real folder.** The real
   folder was skipped and its files landed under the alias. Directory symlinks
   and junctions are no longer entered at all, and each one skipped is named in
-  a warning.
+  a warning. A skipped link also fails the job like a folder that could not be
+  listed: the CLI exits `1` and the manifests carry an unhashed entry for it,
+  so `verify` fails until its target is offloaded directly.
 - **Reports overwrote copied files when the source held `<name>_Reports`.**
   Re-offloading a previous destination replaced the shuttle's own manifest
   after certifying it. Reports now go to the next free `<name>_Reports-N` with
@@ -137,7 +266,8 @@ runs. Each fix has the reproduction that found it.
 - **Report failures disappeared into a Verified verdict.** The GUI swallowed
   them and the CLI exited `0`. Failures are recorded on the job
   (`report_failures`), the status reads `Verified, reports failed`, the GUI
-  lists them on completion and the CLI exits `5`.
+  lists them on completion, together with the job's warnings in the same
+  dialog so neither hides the other, and the CLI exits `5`.
 - **A different card with the same folder layout replaced verified files.** A
   finished copy no longer replaces an existing file whose content differs: that
   file fails with the reason and the existing copy is kept. Identical content is
@@ -159,6 +289,19 @@ runs. Each fix has the reproduction that found it.
   of the relative path.
 - **An uppercase hex digest in a previous ASC MHL generation was recorded as
   `failed`.** The comparison is now case-insensitive for hex and exact for C4.
+- **`offloader report` and `engine.rescan` now read the destination back.**
+  They used to mark every present file Verified without hashing it. They now
+  hash the destination bytes and mark a copy Verified only on a match, record a
+  destination file that is gone as failed ("missing at destination"), and label
+  the job's verification Full only when every present destination was hashed.
+  `offloader report` exits 1 if any file failed.
+- **Pause and cancel stay responsive during retry waits.** The back-off between
+  attempts no longer sleeps through a pause or cancel request.
+- **`offloader verify` handles unlisted files, junk and glob characters.** Files
+  the manifest does not list are reported as unlisted (informational, not a
+  failure) and are not hashed. OS junk files (`.DS_Store`, `._*`, `Thumbs.db`)
+  are ignored, and a job name containing `*`, `?` or `[` is recorded as an
+  escaped ignore pattern rather than matching unrelated files.
 - **A cancel during a second destination's reread left the file reading as
   Verified.** Only the destinations already promoted were recorded, and a
   file's status is its weakest recorded copy, so the copy that was never made
@@ -186,10 +329,12 @@ runs. Each fix has the reproduction that found it.
   its budget unspent, and the failure closed the whole-file retry as well. A
   reader that is briefly off the bus now costs one attempt of the chunk's own
   budget, and the chunk resumes at its own offset.
-- **A cancel during a chunk's retry backoff waited the backoff out.** The wait
-  between chunk attempts was one uninterruptible sleep, so on a card failing
-  over a stretch a cancel or pause landed only after it. The wait is now taken
-  in short slices that check for both.
+- **A chunk's retry backoff now ends when the copy stops for any reason.** If
+  the write side failed (a full disk, say) while the reader was backing off,
+  the reader went on to further reads against the failing card with no wait
+  between them. It now ends its retry at once and the write failure is what the
+  job reports. A pause during the backoff also no longer holds up a job that is
+  already failing: the job finishes without waiting for Resume.
 - **Originals filed under a folder called `Proxy` were reported as belonging to
   another clip.** The classification read the folder name alone, so a card that
   happens to file camera originals there had every one of them treated as a
@@ -204,20 +349,20 @@ runs. Each fix has the reproduction that found it.
 - **The queue's throughput and ETA measure the last five seconds, not the life
   of the job.** The old figure was `bytes / total elapsed`, which folds the
   pre-copy card scan and every between-file probe stall into the number
-  forever — a real offload read 3.5 MB/s while clips were demonstrably flying
+  forever, a real offload read 3.5 MB/s while clips were demonstrably flying
   past, and the ETA was wrong in the same direction. The rate now comes from a
   trailing window, decays visibly during a stall instead of freezing, and
   survives the copy→verify counter reset.
 
 - **The drive panel no longer waits on the slowest network share.** Volume
-  probes run concurrently instead of serially — the refresh costs the slowest
-  probe, not the sum — and local drives are delivered before network shares,
+  probes run concurrently instead of serially, the refresh costs the slowest
+  probe, not the sum, and local drives are delivered before network shares,
   so the card reader next to the machine never queues behind an SMB
   round-trip. While the shares are still answering, the rows from the last
   scan stay up rather than flickering out, and the Refresh button says
   "Scanning…" instead of looking like a button that does nothing.
 - **A running job is visible as one.** The queue panel now carries a summary
-  line — stage, current file, percent, live rate and ETA — instead of leaving
+  line, stage, current file, percent, live rate and ETA, instead of leaving
   the evidence in a thin strip of 30 px rows. The progress bar gained a
   percent label and colours that survive the row being selected (the running
   row is auto-selected, and an accent bar on the accent selection was
@@ -229,6 +374,42 @@ runs. Each fix has the reproduction that found it.
   the height their styling actually needs; at fractional display scales
   (125%) the computed hint fell short and every field's text was sliced at
   the bottom.
+- **`offloader control` could replace a camera original.** It moved a staged
+  state word over whatever PATH named, so a mistyped path overwrote a clip
+  with `cancel`. It now applies the same rules as a job claiming the file: a
+  directory, a file over 64 bytes or one holding anything but a control word
+  is refused (exit 3), and a path no job created is refused (exit 2) rather
+  than created.
+- **`--control-file` was written before the job was checked.** The CLI claimed
+  the control path (writing `run`) before the engine refused a path that was
+  one of the job's own copy targets, so an existing zero-byte good copy was
+  truncated by the very job that then refused. The engine now claims the file
+  itself, last, after every refusal check; a control path inside a timeline's
+  search roots is refused as well.
+- **A readable timeline path is the truth, even when the name is shared.**
+  When a reference's own path could be read and several different files of
+  that name were under the search roots, the result was `ambiguous` although
+  the original was in hand. It is now `present` if a candidate is that file
+  (or holds its bytes) and a `gap` copied from its own path otherwise, with
+  the others listed. `ambiguous` remains for an unreadable path.
+- **The timeline mirror layout now starts with the volume.** It dropped the
+  volume, so `D:/Footage/A001/clip.mov` and `E:/Footage/A001/clip.mov` both
+  mapped to `Footage/A001/clip.mov` and the whole offload was refused as a
+  collision. A drive letter is now a folder named by the letter
+  (`E/Footage/A001/clip.mov`), a UNC root becomes `server/share/...`, and on
+  POSIX the path below `/` is kept. Destinations from earlier runs of `--layout
+  mirror` have one folder level fewer.
+- **Absolute timeline paths are normalized.** Only relative ones were, so
+  `file:///E:/Media/../Archive/a.mov` kept its `..` into the mirrored
+  destination path and the whole job was refused as escaping it, and one file
+  reached by two spellings counted as two references.
+- **`resolve --csv` could die on an unusual filename.** It wrote names and
+  paths through a bare CSV writer, so a name with a lone surrogate raised
+  `UnicodeEncodeError` partway through the file. It now uses the same
+  filtering as the job CSV report.
+- **`--flat` is no longer ignored with `--timeline`.** It now means
+  `--layout flat`, and combining it with an explicit `--layout mirror` is
+  refused (exit 2).
 
 ### Added
 
@@ -258,7 +439,7 @@ runs. Each fix has the reproduction that found it.
 
 - **Pause, resume and cancel from the command line.** `JobControl` has existed
   since the desktop app needed transport buttons, and is checked once per 8 MiB
-  chunk, but the CLI never passed one — so a job started in a terminal could
+  chunk, but the CLI never passed one, so a job started in a terminal could
   only be killed. `--control-file PATH` wires one to a file, and
   `offloader control PATH --pause|--resume|--cancel` drives it from anywhere.
   A file rather than a signal or a keypress because Windows has almost no
@@ -267,7 +448,7 @@ runs. Each fix has the reproduction that found it.
   a job is doing.
 
   The failure modes are the interesting part. The file holds one word;
-  **anything else — empty, garbled, half-written, momentarily locked — is "no
+  **anything else (empty, garbled, half-written, momentarily locked) is "no
   opinion" and leaves the job in the state it is already in**, because
   inferring `cancel` from a damaged control file would let a stray byte stop an
   offload that is nine hours in. `offloader control` writes through a staging
@@ -278,7 +459,7 @@ runs. Each fix has the reproduction that found it.
   "One word" means the whole value, not its first token: `cancel pending
   upload`, the kind of thing an editor or a sync client leaves behind, is
   damaged content and not an instruction to stop. Contents that are not valid
-  UTF-8 are damage too — that raises a `UnicodeDecodeError` rather than an
+  UTF-8 are damage too: that raises a `UnicodeDecodeError` rather than an
   `OSError`, so it used to abort the checkpoint instead of being read as no
   opinion.
 
@@ -287,7 +468,7 @@ runs. Each fix has the reproduction that found it.
   drive and which is not; `offloader offload --timeline ...` copies the
   difference, with the same verified copy, checksums and reports as a card.
   Timelines are read with OpenTimelineIO (`pip install "offloader[timeline]"`),
-  covering FCP 7 XML, FCPXML, EDL, AAF and `.otio` — but trusted with media
+  covering FCP 7 XML, FCPXML, EDL, AAF and `.otio`, but trusted with media
   references only, never with structure: on the file this was measured
   against, the adapter recovered all 334 references exactly while reporting
   29.97 fps and 12 audio tracks for a sequence that declares 24 and 23. See
@@ -302,7 +483,7 @@ runs. Each fix has the reproduction that found it.
   resolve normally and are not copied again, which on that job avoided 1.4 GB
   of transfer and, more to the point, avoided manufacturing 32 filename
   collisions on a drive that had none. A camera original may be satisfied by a
-  proxy already on the drive, but only where the frame counts agree — a proxy
+  proxy already on the drive, but only where the frame counts agree: a proxy
   one frame short moves every edit point after it.
 
   A `file:` URL keeps its leading slash unless a drive letter follows it.
@@ -353,7 +534,7 @@ runs. Each fix has the reproduction that found it.
 - **`--paranoid` reads every source file twice and compares.** The gap it
   closes: a read that returns wrong bytes *without raising*. The checksum is
   computed from whatever came back, so the destination faithfully matches a
-  corrupted source and verifies clean at every level — file hashes, directory
+  corrupted source and verifies clean at every level, file hashes, directory
   hashes, the lot. Nothing but reading twice can see it. A disagreement is
   retried rather than adjudicated, because there is no basis for deciding which
   read was the true one; a source that will not read the same twice fails the
@@ -378,14 +559,14 @@ runs. Each fix has the reproduction that found it.
   Content matching while structure does not is reported as `RENAMED`, which is a
   much stronger statement than the "not in manifest" line it used to produce.
 
-  Verifying this way means hashing files the manifest does not list — that is
-  what proves a rename is only a rename — while honouring the manifest's own
-  `ignore` patterns. Directory hashes that a failed file already accounts for
+  Directory hashes are recomputed over the files the manifest lists, honouring
+  its own `ignore` patterns; files it does not list are never hashed. Directory
+  hashes that a failed file already accounts for
   say so rather than repeating themselves up to the root.
 
   A manifest now records where the job's reports went, alongside `ascmhl`. They
   are written into the destination after it, so they are on disk when a verifier
-  recomputes but were never in what it recomputes against — without the pattern,
+  recomputes but were never in what it recomputes against, without the pattern,
   a card that had just been copied reported its own `JobReport.pdf` as a change
   to the tree. The path is recorded rather than the conventional name, since
   `--report-dir` moves it; histories written before it was recorded are read with
@@ -410,7 +591,7 @@ runs. Each fix has the reproduction that found it.
 
   **Drop frame is a renumbering, not a label.** At `30000/1001` an hour of
   recording is 107,892 elapsed frames, and counting those at a whole 30 reads
-  `00:59:56:12` — about 3.6 seconds an hour behind the clock on the wall, which
+  `00:59:56:12`, about 3.6 seconds an hour behind the clock on the wall, which
   is exactly the drift the 1000/1001 rates have and drop frame exists to hide.
   It hides it by never using the labels `00` and `01` at the top of a minute
   that is not a tenth one, per SMPTE ST 12-1 §5.2.2, so the same hour renders
@@ -484,12 +665,12 @@ runs. Each fix has the reproduction that found it.
   hashed once it has been delivered whole, so a failed read has produced no
   state to unwind. The source is reopened and sought back to the failed offset,
   since a reader that dropped off the bus needs its handle re-established.
-  Writes still restart the whole file — a write that fails part-way leaves the
+  Writes still restart the whole file, a write that fails part-way leaves the
   destination at a length the copy loop does not know. Once a chunk has had
   every attempt the policy allows, the whole-file retry no longer repeats them
   against the same fault.
 - **A verify report that failed only on its directory hashes says so first.**
-  It used to open with the file tally — `3 checked: 3 ok` — on a report that did
+  It used to open with the file tally, `3 checked: 3 ok`, on a report that did
   not pass, which reads as a pass to anyone scanning. That combination is now
   stated as what it is: the bytes are intact and the tree is not. Reports with
   file failures are unchanged; they already led with them.
@@ -512,10 +693,10 @@ paperwork. Each fix has the reproduction that found it.
   folders left one file on disk and *both* rows reading VERIFIED, because each
   was verified as it landed, before the next overwrote it. Full verification
   passed them too. The collision is now detected against the scan, before a
-  byte moves, and the job refuses with both paths named. Paths compare through
-  `os.path.normcase`, so on Windows this also catches two names differing only
-  in case: distinct on the case-sensitive volume they came from, one file on
-  the volume they are going to.
+  byte moves, and the job refuses with both paths named. Names compare
+  casefolded and Unicode-normalized on every platform, since the destination's
+  case sensitivity is unknown: two names differing only in case are distinct on
+  the volume they came from, one file on APFS, exFAT or NTFS.
 - **One malformed clip aborted the whole offload.** `engine.run` called
   `probe()` with no guard, and `probe()` did not guard its own parsers, so a
   BRAW whose atom headers lied, or an ordinary clip whose audio stream ffprobe

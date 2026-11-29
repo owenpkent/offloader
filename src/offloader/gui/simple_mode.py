@@ -23,7 +23,7 @@ from ..hashers import ALGORITHMS
 from ..models import Profile, VerificationMode
 from ..presets import Preset
 from ..reports import WRITERS
-from ..volumes import volume_label
+from ..volumes import default_source_name
 from .preset_editor import (
     PARANOID_LABEL,
     PARANOID_TOOLTIP,
@@ -152,11 +152,11 @@ class SimpleModePanel(QWidget):
     @staticmethod
     def _default_name(source: Path) -> str:
         source = Path(source)
-        return source.name or volume_label(source) or "Offload"
+        return default_source_name(source) or "Offload"
 
     def set_queue_busy(self, busy: bool) -> None:
         """Tell the panel whether the queue is already working. Jobs run one
-        at a time, so while one is running the button cannot start anything —
+        at a time, so while one is running the button cannot start anything,
         it enqueues. It should say so, rather than promise an immediate
         offload it cannot deliver."""
         if busy == self._queue_busy:
@@ -183,7 +183,7 @@ class SimpleModePanel(QWidget):
             copies = f"{len(destinations)} cop{'ies' if len(destinations) > 1 else 'y'}"
             ready = f"Ready: {source} → {copies}"
             if self._queue_busy:
-                ready += " — runs after the current job"
+                ready += ", runs after the current job"
             self._hint.setText(ready)
 
     @staticmethod
@@ -202,6 +202,8 @@ class SimpleModePanel(QWidget):
         # so the disabled state explains itself.
         is_media = self._profile.currentData() == Profile.MEDIA.value
         self._thumbnails.setEnabled(is_media)
+        # Proxies are a camera-card idea, so the option is moot for data.
+        self._proxies_first.setEnabled(is_media)
 
     def build_preset(self) -> Preset:
         return Preset(

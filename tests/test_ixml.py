@@ -302,3 +302,83 @@ def test_is_wav_covers_the_suffixes_a_recorder_writes():
     assert not ixml.is_wav(Path("a.braw"))
     # Wave64 uses GUID chunk identifiers, so this walker must decline it.
     assert not ixml.is_wav(Path("a.w64"))
+
+
+# ------------------------------------------------------ review-finding fixes
+
+
+def test_a_bext_with_a_long_coding_history_is_still_read(tmp_path: Path):
+    """REGRESSION. bext ends in a variable-length CodingHistory, but every
+    field we read is in the fixed 602 bytes. A chunk over 4 KB was ignored."""
+    path = _wav(tmp_path, bext=bwf.bext_chunk(
+        time_reference=123_456, coding_history="A=PCM,F=48000\r\n" * 400))
+    info = ixml.read_sound_info(path)
+    assert info is not None
+    assert info.recorder == "Sound Devices 833"
+    assert info.origination == "2026-08-22 10:00:00"
+    assert info.samples_since_midnight == 123_456
+
+
+def test_an_infinite_timecode_rate_is_no_rate(tmp_path: Path):
+    path = _wav(tmp_path, ixml=bwf.ixml_document(rate="inf"))
+    info = ixml.read_sound_info(path)
+    assert info is not None and info.timecode_rate is None
+    assert ixml.timecode_of(info) is None
+
+
+def test_a_huge_timecode_rate_does_not_raise(tmp_path: Path):
+    path = _wav(tmp_path, ixml=bwf.ixml_document(rate="1e999"))
+    info = ixml.read_sound_info(path)
+    assert ixml.timecode_of(info) is None
+
+
+def test_the_start_timecode_is_the_frame_containing_the_first_sample(tmp_path: Path):
+    """25 fps at 48 kHz: 1500 samples is 0.78 of a frame, still frame 0."""
+    base = 10 * 3600 * 48000
+    for samples, expected in ((base + 1500, "10:00:00:00 NDF"),
+                              (base, "10:00:00:00 NDF"),
+                              (base + 1920, "10:00:00:01 NDF"),
+                              (base - 1, "09:59:59:24 NDF")):
+        path = bwf.write_wav(
+            tmp_path / f"t_{samples}.wav",
+            ixml=bwf.ixml_document(rate="25/1", samples_since_midnight=samples))
+        assert ixml.timecode_of(ixml.read_sound_info(path)) == expected
+
+
+def test_a_negative_high_half_is_not_a_count(tmp_path: Path):
+    path = _wav(tmp_path, ixml=bwf.ixml_document().replace(
+        "<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>0<", "<TIMESTAMP_SAMPLES_SINCE_MIDNIGHT_HI>-1<"))
+    info = ixml.read_sound_info(path)
+    assert info is not None and info.samples_since_midnight is None
+    assert ixml.timecode_of(info) is None
+
+
+def test_a_count_past_one_day_has_no_timecode(tmp_path: Path):
+    over = 25 * 3600 * 48000
+    path = _wav(tmp_path, ixml=bwf.ixml_document(samples_since_midnight=over))
+    info = ixml.read_sound_info(path)
+    assert info is not None
+    assert ixml.timecode_of(info) is None
+
+
+def test_a_wav_suffix_variant_is_read_by_probe(tmp_path: Path, monkeypatch):
+    """REGRESSION. `.rf64` and `.wave` were not in probe.MEDIA_EXTENSIONS."""
+    import json
+
+    from offloader import probe
+    assert ixml.WAV_SUFFIXES <= probe.MEDIA_EXTENSIONS
+
+    class Result:
+        stdout = json.dumps({
+            "format": {"format_name": "wav", "duration": "1",
+                       "tags": {"time_reference": "1728000000"}},
+            "streams": [{"codec_type": "audio", "codec_name": "pcm_s24le",
+                         "channels": 2, "sample_rate": "48000"}]})
+
+    monkeypatch.setattr(probe, "ffprobe_path", lambda: "ffprobe")
+    monkeypatch.setattr(probe.subprocess, "run", lambda *a, **k: Result())
+    path = bwf.write_wav(tmp_path / "MIX_001.rf64", ixml=bwf.ixml_document(),
+                         bext=bwf.bext_chunk())
+    info = probe.probe(path)
+    assert info.sound is not None and info.sound.scene == "12A"
+    assert info.timecode == "10:00:00:00 NDF"
