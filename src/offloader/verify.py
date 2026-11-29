@@ -753,6 +753,19 @@ def _entry_key(path: Path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
 
+def _folder_answered(folder_key: str, newer: VerifyReport) -> bool:
+    """Whether `newer` lists files under a folder marker and all of them matched.
+
+    At least one hashed file must match, and nothing it lists under the folder
+    may be anything but a match: an unhashed, missing, mismatched or
+    unreadable entry there means the folder is still not accounted for.
+    """
+    prefix = folder_key.rstrip(os.sep) + os.sep
+    under = [v for v in newer.verdicts if _entry_key(v.path).startswith(prefix)]
+    return bool(under) and all(v.result is EntryResult.OK and v.expected
+                               for v in under)
+
+
 def supersede(reports: list[VerifyReport]) -> None:
     """Let a later manifest answer an earlier one's unhashed entries.
 
@@ -766,6 +779,13 @@ def supersede(reports: list[VerifyReport]) -> None:
     superseded, so a copy corrupted since an earlier run cannot hide behind a
     later manifest; and an unhashed entry never answers anything. Directory
     hash failures are untouched, so a manifest that has them still fails.
+
+    A source folder that could not be listed (or was a skipped link) is
+    recorded as one unhashed entry at the folder's path, and a rerun lists the
+    files inside it, never the folder. So such a marker is also superseded by a
+    newer manifest for the same root that lists at least one hashed file under
+    that folder, when every entry it lists under the folder matched and none of
+    them is unhashed.
     """
     for older in reports:
         pending = [v for v in older.verdicts
@@ -780,7 +800,10 @@ def supersede(reports: list[VerifyReport]) -> None:
             matched = {_entry_key(v.path) for v in newer.verdicts
                        if v.result is EntryResult.OK and v.expected}
             for verdict in pending:
-                if verdict.superseded_by is None and _entry_key(verdict.path) in matched:
+                if verdict.superseded_by is not None:
+                    continue
+                key = _entry_key(verdict.path)
+                if key in matched or _folder_answered(key, newer):
                     verdict.superseded_by = newer.manifest
 
 

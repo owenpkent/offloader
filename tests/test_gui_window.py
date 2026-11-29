@@ -238,3 +238,52 @@ def test_environment_summary_reports_missing_tools(window, monkeypatch):
     monkeypatch.setattr(mw.thumbs, "ffmpeg_path", lambda: None)
     summary = window._environment_summary()
     assert "ffprobe" in summary and "ffmpeg" in summary
+
+
+# ------------------------------------------------------------- completion
+
+
+def test_report_failures_and_warnings_are_shown_together(window, prompts,
+                                                        monkeypatch):
+    """A job whose reports failed used to show only the report failures, so a
+    warning (a BRAW clip missing its moov atom) was hidden at the moment the
+    card was still in hand."""
+    from types import SimpleNamespace
+
+    from offloader.gui.worker import JobState
+    from offloader.models import Job, VerificationMode
+
+    job = Job(name="A001", source_root=Path("src"), destination_roots=[Path("d")],
+              verification=VerificationMode.FULL)
+    job.report_failures.append("JobReport.pdf: disk full")
+    job.warnings.append("A001_C002.braw has no moov atom")
+    item = SimpleNamespace(identifier=1, name="A001", state=JobState.DONE, job=job)
+    monkeypatch.setattr(window.controller, "find", lambda _id: item)
+
+    window._on_job_finished(1)
+
+    shown = [text for kind, text in prompts.seen if kind == "warning"]
+    assert len(shown) == 1
+    assert "JobReport.pdf: disk full" in shown[0]
+    assert "no moov atom" in shown[0]
+
+
+def test_a_card_recorded_by_an_earlier_version_still_warns(window, prompts,
+                                                           tmp_path):
+    """Entries saved before the name seed carry the bare listing digest. They
+    must keep matching, or the duplicate warning silently stops firing for
+    every card already offloaded."""
+    import hashlib
+
+    from offloader import engine
+
+    source = _card(tmp_path)
+    job = engine.run(source, engine.OffloadOptions(
+        destinations=[tmp_path / "dest"], thumbnail_count=0, extra_probe=False,
+        job_name="earlier"))
+    # Independent reference: the old algorithm, written out by hand.
+    old = hashlib.sha1(b"clip.mov:4096\n").hexdigest()
+    window.controller.history.record(job, old)
+
+    assert not window._check_duplicate(source)
+    assert any("earlier" in message for _, message in prompts.seen)
