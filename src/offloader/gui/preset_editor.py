@@ -165,6 +165,14 @@ class PresetEditor(QDialog):
         self._skip.setToolTip(
             "Compares size only, never contents. A speed option, not a safety "
             "one, do not use it on a tree whose integrity is in question.")
+        self._proxies_first = QCheckBox("Copy proxies before the originals")
+        self._proxies_first.setToolTip(
+            "Proxy folders are tiny next to camera originals, so moving them "
+            "first costs the job almost nothing and lets an edit start while "
+            "the originals are still copying. The report is unaffected: it "
+            "always reads in tree order.")
+        self._proxies_first.setChecked(self._source.proxies_first)
+        self._proxies_first.setEnabled(self._source.profile is Profile.MEDIA)
         self._replace = QCheckBox(REPLACE_EXISTING_LABEL)
         self._replace.setChecked(self._source.replace_existing)
         self._replace.setToolTip(REPLACE_EXISTING_TOOLTIP)
@@ -197,7 +205,8 @@ class PresetEditor(QDialog):
         copying.addRow("Verification", self._verification)
         copying.addRow("Exclude", self._excludes)
         copying.addRow("Options",
-                       column(self._preserve, self._skip, self._replace,
+                       column(self._preserve, self._skip,
+                              self._proxies_first, self._replace,
                               self._paranoid))
 
         paperwork = _form()
@@ -223,7 +232,9 @@ class PresetEditor(QDialog):
     def _on_profile_changed(self) -> None:
         # A data transfer never decodes a file, so contact-sheet thumbnails do
         # not apply — disable the control rather than let it imply otherwise.
-        self._thumbnails.setEnabled(self._profile.currentData() == Profile.MEDIA.value)
+        is_media = self._profile.currentData() == Profile.MEDIA.value
+        self._thumbnails.setEnabled(is_media)
+        self._proxies_first.setEnabled(is_media)
 
     def _choose_logo(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -250,6 +261,7 @@ class PresetEditor(QDialog):
             naming_template=self._naming.text().strip() or "{card}",
             preserve_structure=self._preserve.isChecked(),
             skip_existing=self._skip.isChecked(),
+            proxies_first=self._proxies_first.isChecked(),
             replace_existing=self._replace.isChecked(),
             paranoid=self._paranoid.isChecked(),
             excludes=excludes,

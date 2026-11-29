@@ -57,7 +57,40 @@ COLUMNS = [
     # Appended rather than slotted in beside the file columns, so an existing
     # consumer reading by index is unaffected.
     "Companion Of",
+    # Sound-card and audio columns, appended after the original set for the
+    # same reason.
+    "Audio Codec",
+    "Audio Channels",
+    "Sample Rate (Hz)",
+    "Bit Depth",
+    "Recorder",
+    "Project",
+    "Track Names",
+    "Note",
 ]
+
+
+def _good_take(media) -> str:
+    """The circled take, from whichever department marked it."""
+    flag = media.camera.good_take
+    if flag is None:
+        flag = media.sound.circled
+    if flag is None:
+        return ""
+    return "yes" if flag else "no"
+
+
+def _audio_columns(media) -> list:
+    """Codec, channels, sample rate and bit depth of the first audio track."""
+    if not media.audio_tracks:
+        return ["", "", "", ""]
+    track = media.audio_tracks[0]
+    return [
+        track.codec or "",
+        track.channels or "",
+        track.sample_rate_hz or "",
+        track.bit_depth or "",
+    ]
 
 
 def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path:
@@ -97,12 +130,22 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                 media.timecode or "",
                 media.camera.model or "",
                 media.camera.lens or "",
-                media.camera.reel or "",
-                media.camera.scene or "",
-                media.camera.take or "",
-                ("yes" if media.camera.good_take else
-                 "no" if media.camera.good_take is False else ""),
+                media.camera.reel or media.sound.tape or "",
+                media.camera.scene or media.sound.scene or "",
+                media.camera.take or media.sound.take or "",
+                _good_take(media),
                 media.camera.colour_science or "",
+            ]
+            extra = [
+                # The first track speaks for the file: a sound card's rows are
+                # one track each, and a clip's extra tracks share its format.
+                *_audio_columns(media),
+                media.sound.recorder or "",
+                media.sound.project or "",
+                "; ".join(media.sound.track_names),
+                # iXML's note first; a recorder with no iXML often puts
+                # the same thing in the bext description.
+                media.sound.note or media.sound.description or "",
             ]
 
             belongs_to = entry.companion_of.name if entry.companion_of else ""
@@ -111,7 +154,7 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                 writer.writerow(base + ["", "", "", "Skipped",
                                         format_file_datetime(entry.created),
                                         format_file_datetime(entry.modified)]
-                                + tail + ["", belongs_to])
+                                + tail + ["", belongs_to] + extra)
                 continue
 
             for number, destination in enumerate(entry.destinations, start=1):
@@ -127,5 +170,6 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                     ]
                     + tail
                     + [destination.error or "", belongs_to]
+                    + extra
                 )
     return path
