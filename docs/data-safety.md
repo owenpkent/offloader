@@ -189,6 +189,30 @@ even when it sat inside destination 2, which then skipped its own: `verify` on
 destination 2 re-hashed destination 1's copy and passed while its own copy was
 corrupt.
 
+### A folder is verified only by what is inside it
+
+`verify D2` checks every manifest found under `D2`, and a manifest's paths
+were never confined: one listing `D1`'s files, by absolute path or a run of
+`..`, made `verify D2` hash `D1` and say VERIFIED about a folder it never read.
+When `verify` is given a folder, an entry that resolves outside that folder now
+fails as `OUTSIDE` and is not read, with the advice to verify the folder the
+manifest describes or to name the manifest file itself. The check is on the
+path as it would be opened (`..` resolved the way the long-path helpers
+resolve it), not through links, so a destination reached through a junction
+or a mapped drive still counts as itself.
+
+Naming a classic manifest file directly is unconfined: its entries go wherever
+its paths say, which is what an old manifest written to a separate report
+folder, or one carrying absolute paths, needs. An ASC MHL path is always
+confined to its history's root, the folder holding `ascmhl/`, file or folder,
+because the format defines its paths as relative to it.
+
+Nothing this tool writes is affected: a classic manifest always sits inside its
+own destination and lists `../` paths that stay there, and a `--report-dir`
+outside every destination receives no manifest. Pointing `verify` at a
+`<name>_Reports` folder itself, rather than the destination holding it, now
+fails as `OUTSIDE` instead of checking the media one level up.
+
 ### A manifest lists what did not arrive
 
 A manifest used to list only the files that copied. A clip that failed was
@@ -211,23 +235,62 @@ Every file the job scanned is now listed for each destination:
 An unhashed entry has nothing to pass against, so on its own it keeps failing.
 After a failed run has been resumed, its manifest still lists the files it could
 not read. When `verify` checks a folder, such an entry is **superseded** if a
-newer manifest for the same destination root lists the same path with a hash
-and that file matches it now. The entry is printed as `superseded by
-<manifest>`, not dropped, and the older manifest passes only if nothing else in
-it failed.
+newer manifest for the same destination root lists the same path with a hash,
+that file matches it now, and the two entries can be tied to the same source
+(the same recorded size and last-modification date, or, for an entry that
+records neither, the same job name). The entry is printed as `superseded by <manifest>`, not
+dropped, and the older manifest passes only if nothing else in it failed.
 
 Supersession runs one way only:
 
 - Only an entry with no hash can be superseded. A hashed entry is never
   answered by a later manifest, so a copy corrupted since an earlier run still
   fails on that run's manifest, whatever a later run recorded.
+- The size and date must agree because a path alone does not say which card a
+  file came from. Both are the *source* file's, so a rerun of the same card
+  records the same pair. Card A002 offloaded into the same root after card
+  A001 failed has its own `Clips/C0001.MXF`; without the check its manifest
+  answered A001's unhashed entry, and the tree read VERIFIED with A001's clip
+  never copied. Dates are compared as instants, so the same moment written
+  with a different UTC offset (MHL 1.1 writes local time, ASC MHL writes UTC)
+  matches, and a date with an offset never matches one without. An entry that
+  records one of the two and not the other is not superseded.
+- A file a cancelled job never reached is recorded with neither a size nor a
+  date: the job knew its path and nothing else. Cancel and rerun is the
+  ordinary way to recover, so such an entry is superseded when the newer
+  manifest lists the same path with a hash that matches and both manifests
+  name the same job, the rule a folder marker gets below, with the same
+  limit. ASC MHL records no job name, so in an ASC MHL history such an entry
+  keeps failing `verify` after the rerun; the classic manifest of the same
+  jobs is answered.
 - A folder marker (a source folder that could not be listed, or a skipped
   link, recorded as one unhashed entry at the folder's path) is superseded by a
   newer manifest for the same destination root when that manifest lists at
-  least one hashed file under the folder and every entry it lists under the
-  folder matched. Any unhashed, missing, mismatched or unreadable entry under
-  the folder keeps the marker failing: a rerun lists the files inside a folder,
-  never the folder itself, so exact-path matching could never clear it.
+  least one hashed file under the folder, every entry it lists under the
+  folder matched, and both manifests name the same job. Any unhashed, missing,
+  mismatched or unreadable entry under the folder keeps the marker failing: a
+  rerun lists the files inside a folder, never the folder itself, so
+  exact-path matching could never clear it. A marker records no size or date,
+  so the job name (MHL 1.1 `creatorinfo/name`) is what ties the rerun to the
+  card. Only an entry that records neither is treated as a marker: a failed
+  file records both, and files a later run lists under its path never answer
+  it. Names are compared whole, ignoring case. A manifest records the job's
+  own name: when the app's queue renames a second entry for a card `A001-2`
+  to keep report folders apart, its manifest still says `A001`, so a queued
+  retry names the same job as the run it repeats. The suffix is never worked
+  back out of a name, since a card can really be called `A001-2` and
+  `Shoot-100` and `Shoot-101` are two jobs. ASC MHL records no job
+  name, so a marker in an ASC MHL history is never superseded and keeps
+  failing `verify` even after a rerun copied the folder. **Limit:** two
+  different cards given the same job name (a naming template without
+  `{card}`, or `--name` reused) still clear each other's folder markers and
+  never-reached entries; entries that record a size and date are protected
+  by them.
+- Manifests written by an earlier version of the app recorded the queue's
+  name, suffix included. Such a manifest stored as `A001-2` is a different
+  job from `A001` here, so its folder markers and never-reached entries stay
+  unresolved after a retry on this version. That is the conservative
+  result: nothing in the old manifest says whether the `-2` was the queue's.
 - Only a hashed entry that matched can supersede. A later run that could not
   read the file lists it unhashed, and that entry fails on its own.
 - "Newer" is the manifest's own recorded time (MHL 1.1 `finishdate`, ASC MHL
@@ -235,15 +298,65 @@ Supersession runs one way only:
   missing, the numbering decides (`<name>_Reports-2`, `JobReport-2.mhl`), and
   only between manifests in the same numbered series. File modification times
   are never used. When neither says which is newer, nothing is superseded.
+- "Newer" is judged entry by entry, by the manifest that recorded each one.
+  An ASC MHL history is read as one view (below), so its entries come from
+  several generations with different dates. A checksum generation 1 recorded
+  never answers a failure written after generation 1, however many
+  generations followed; and a repair written between two generations still
+  answers generation 1's failure. `superseded by` names the manifest that
+  recorded the answer.
 - Same destination root means the root `verify` already derives for each
   manifest: the folder above `<name>_Reports*`, or the folder above `ascmhl/`.
   A manifest for a subfolder (another job whose destination was
   `dst/Clips`) does not answer one for `dst`, even about the same file.
-- Directory hash failures are not touched, so the ASC MHL false alarm after a
-  `--skip-existing` rerun (below) still fails.
+- Directory hash failures are not touched: a manifest that has them still
+  fails.
 
 Verifying a single `.mhl` file checks that file alone, so its unhashed entries
-fail as before.
+fail as before. An ASC MHL generation is the exception, since it is never the
+whole record on its own: see "An ASC MHL history is verified as one" below.
+
+### An ASC MHL history is verified as one
+
+A generation lists only what its own run handled. Card A002 offloaded into the
+root card A001 used writes a generation that lists A002's files alone, and a
+`--skip-existing` rerun writes one that lists only what it copied. `verify`
+used to check only the newest generation, so a clip A001's run had recorded
+as failed or unhashed was never looked at and the tree read VERIFIED, and a
+copy the rerun skipped was never re-hashed, however corrupt.
+
+`verify` now reads every generation of a history as one view. Each path that
+any generation lists is judged by the latest generation that lists it:
+
+- A path whose latest record is labelled `failed`, or has no hash, fails as
+  `no hash`.
+- An earlier failed or unhashed record is dropped only when the later record
+  of that path has a hash and the same source size and modification date,
+  the rule supersession uses between manifests. A different card's clip at
+  the same relative path is a later record of the path and no evidence the
+  first clip was copied, so the earlier failure is still reported, beside the
+  check of the later file. An earlier record with no size or date (a file a
+  cancelled job never reached) has nothing to compare and stays failing; see
+  the limit on job names above.
+- A path whose latest record has a hash is checked against it, missing,
+  mismatched and unreadable all failing, even when the newest generation does
+  not list it. The verdict names the generation the record came from.
+- Each file is hashed once per history, however many generations list it.
+- An earlier generation that cannot be read stops `verify` with an error
+  (exit `2`) rather than being skipped, since it may hold the only record of
+  a failure.
+
+This also happens when the newest generation is passed as a file: it stands
+for the history up to itself. Directory and root hashes are still the newest
+generation's own, recomputed over the files it lists, because that is all
+they ever covered; a file recorded only in an earlier generation is checked
+by its file hash and does not move a directory hash.
+
+Still not covered: the directory hashes an *earlier* generation recorded are
+not rechecked, so a rename of a file only an earlier generation lists is
+caught as a missing file, not as a structure change. A path is matched by its
+text, so a generation that renamed a file is not linked to the old name.
+Generations are ordered by their sequence number, not by date.
 
 ### A manifest is never overwritten
 
@@ -326,9 +439,9 @@ known.
   safety one, and should not be used on a tree whose integrity is in question.
   Skipped files are left out of the rerun's manifest and the job reads
   `Incomplete` (CLI exit `4`). An earlier classic manifest that covered them is
-  kept and still checked; an ASC MHL history checks only its newest
-  generation, which omits them, so its directory hashes fail `verify` after such
-  a rerun (a false alarm, in the safe direction).
+  kept and still checked, and so is an earlier ASC MHL generation that covered
+  them: a history is verified as one view (see above), so the skipped files
+  are re-hashed against the generation that last recorded them.
 - **Concurrent instances.** One app instance serialises its queue. Two instances
   pointed at the same destination are not coordinated.
 - **Duplicate detection is a heuristic.** The fingerprint is the source's

@@ -27,6 +27,34 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A different card's manifest could clear a failed card's entry.** When
+  card A001 failed a clip and card A002 was offloaded into the same root,
+  A002's clip at the same relative path superseded A001's unhashed entry and
+  `verify` passed with A001's clip never copied. An unhashed entry is now
+  superseded only when both entries record the same source size and
+  modification date. A folder marker, or a file a cancelled job never
+  reached, records neither and is superseded only by a manifest naming the
+  same job; ASC MHL records no job name, so its markers and never-reached
+  entries are never superseded. Only an entry with no size or date counts as
+  a folder marker. Which entry is later is judged by the manifest that
+  recorded it, not by the newest generation of the history it was read from.
+  A classic manifest now records the job's own name, without the `-2` the
+  app's queue adds to a second entry for the same card, and names are
+  compared whole.
+- **An ASC MHL history hid what its earlier generations recorded.** `verify`
+  checked only the newest generation, so a clip an earlier card's run had
+  recorded as failed passed once a second card wrote a generation of its own,
+  and files a `--skip-existing` rerun skipped were never re-hashed. A history
+  is now verified as one view: each path is judged by the latest generation
+  that lists it, each file is hashed once, and an earlier generation that
+  cannot be read is an error. An earlier failure is dropped only for a later
+  hashed record of the same source file, so a different card's clip at the
+  same path does not hide it.
+- **`verify` on a folder could pass on files outside it.** A manifest under
+  `D2` listing `D1`'s files by absolute path or `..` made `verify D2` hash
+  `D1` and pass. Given a folder, an entry resolving outside it now fails as
+  `OUTSIDE` and is not read; a manifest named directly is unconfined. An ASC
+  MHL path must always stay inside its history's root.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

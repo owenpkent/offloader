@@ -25,12 +25,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree import ElementTree as ET
 
 from . import longpath
 from .ascmhl import ASCMHL_DIRNAME
 from .ascmhl import NAMESPACE as ASCMHL_NAMESPACE
 from .ascmhl import directory_hashes as ascmhl_directory_hashes
+from .ascmhl import existing_manifests as ascmhl_existing_manifests
 from .engine import DEFAULT_EXCLUDES, is_excluded
 from .hashers import ALGORITHMS, get_algorithm, hash_file
 from .integrity import evict_from_cache
@@ -47,6 +49,7 @@ class EntryResult(str, Enum):
     MISSING = "missing"         # the file is gone
     UNREADABLE = "unreadable"   # present but cannot be read
     NO_CHECKSUM = "no-checksum"  # the manifest recorded none
+    OUTSIDE = "outside"         # the entry points outside what is verified
 
 
 @dataclass
@@ -57,29 +60,41 @@ class FileVerdict:
     actual: str | None = None
     expected_size: int | None = None
     actual_size: int | None = None
+    #: The source file's last-modification date as the manifest recorded it,
+    #: `None` when it recorded none or the value does not parse. With the
+    #: size, it is what says two manifests' entries came from the same file.
+    expected_modified: _dt.datetime | None = None
     detail: str = ""
     #: A later manifest for the same root hashed this file and it matched,
     #: which answers an entry this manifest could not check. Only ever set on
     #: a `NO_CHECKSUM` verdict; see `supersede`.
     superseded_by: Path | None = None
+    #: The earlier ASC MHL generation this entry's latest record is in, when
+    #: the generation being verified does not list the file. `None` for an
+    #: entry of the manifest itself.
+    recorded_in: Path | None = None
 
     @property
     def ok(self) -> bool:
         return self.result is EntryResult.OK
 
     def describe(self) -> str:
+        where = (f"  (recorded in {self.recorded_in.name})"
+                 if self.recorded_in is not None else "")
         if self.superseded_by is not None:
-            return (f"superseded {self.path}  (no hash here; superseded by "
+            return (f"superseded {self.path}{where}  (no hash here; superseded by "
                     f"{self.superseded_by})")
         if self.result is EntryResult.OK:
-            return f"ok        {self.path}"
+            return f"ok        {self.path}{where}"
         if self.result is EntryResult.MISSING:
-            return f"MISSING   {self.path}"
+            return f"MISSING   {self.path}{where}"
         if self.result is EntryResult.UNREADABLE:
-            return f"UNREADABLE {self.path}  ({self.detail})"
+            return f"UNREADABLE {self.path}  ({self.detail}){where}"
         if self.result is EntryResult.NO_CHECKSUM:
-            return f"no hash   {self.path}"
-        return (f"MISMATCH  {self.path}\n"
+            return f"no hash   {self.path}{where}"
+        if self.result is EntryResult.OUTSIDE:
+            return f"OUTSIDE   {self.path}{where}\n            {self.detail}"
+        return (f"MISMATCH  {self.path}{where}\n"
                 f"            expected {self.expected}\n"
                 f"            actual   {self.actual}")
 
@@ -154,6 +169,9 @@ class VerifyReport:
     #: When the manifest says it was written (MHL 1.1 `finishdate`, ASC MHL
     #: `creationdate`), or `None` when it does not say or cannot be read.
     recorded_at: _dt.datetime | None = None
+    #: The job name the manifest records (MHL 1.1 `creatorinfo/name`), or
+    #: `None`. ASC MHL has nowhere this tool records one.
+    job_name: str | None = None
 
     @property
     def checked(self) -> int:
@@ -232,9 +250,11 @@ _TAG_TO_ALGORITHM = {
 def find_manifests(root: Path) -> list[Path]:
     """Every manifest worth checking under `root`, newest last.
 
-    An ASC MHL history holds one manifest per generation, all covering the same
-    files. Only the newest is returned, so verifying a three-generation history
-    hashes the media once rather than three times.
+    An ASC MHL history holds one manifest per generation. Only the newest is
+    returned, and `verify_manifest` reads the earlier generations through it
+    as one merged view, so a three-generation history hashes each file once
+    rather than three times and still checks what only an older generation
+    records.
     """
     root = Path(root)
     histories: dict[Path, list[Path]] = {}
@@ -251,8 +271,34 @@ def find_manifests(root: Path) -> list[Path]:
     return sorted(standalone + newest, key=lambda p: p.stat().st_mtime)
 
 
-def _entries(manifest: Path) -> Iterator[tuple[Path, str | None, str | None, int | None]]:
-    """(path, algorithm key, expected digest, expected size) per manifest entry.
+class _Entry(NamedTuple):
+    """One manifest entry, as recorded."""
+
+    path: Path
+    algorithm: str | None
+    digest: str | None
+    size: int | None
+    #: The source file's last-modification date, `None` when not recorded.
+    modified: _dt.datetime | None
+    #: The earlier ASC MHL generation the entry came from, `None` when it is
+    #: the manifest's own. See `_earlier_generation_entries`.
+    recorded_in: Path | None = None
+
+
+def _moment(text: str | None) -> _dt.datetime | None:
+    """An ISO 8601 date as a manifest writes it, or `None`. A value that will
+    not parse is absent, never guessed at."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        return _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _entries(manifest: Path) -> Iterator[_Entry]:
+    """Every entry in a manifest, in document order.
 
     Handles both classic MHL 1.1 (`<hash><file>`) and ASC MHL v2
     (`<hash><path>`, namespaced, and living in an `ascmhl/` folder so its paths
@@ -280,7 +326,32 @@ def _entries(manifest: Path) -> Iterator[tuple[Path, str | None, str | None, int
             if value:
                 algorithm_key, digest = key, value.strip()
                 break
-        yield (base / relative), algorithm_key, digest, size
+        yield _Entry(base / relative, algorithm_key, digest, size,
+                     _moment(node.findtext("lastmodificationdate")))
+
+
+def _as_opened(path: Path) -> str:
+    """The absolute path a read of `path` opens, normalised the way `longpath`
+    normalises it: lexically when a name in it is one Win32 would rewrite,
+    through `abspath` otherwise. So the containment check below judges the
+    file that would actually be read, `..` included."""
+    text = str(path)
+    if longpath.needs_literal(text):
+        return os.path.normpath(os.path.join(os.getcwd(), text))
+    return os.path.abspath(text)
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether `path` is `folder` or below it, by path rather than by link.
+
+    Lexical on purpose: a destination reached through a junction or a mapped
+    drive is still the folder the operator named, and following links would
+    call it outside. What this guards against is a manifest's own path text,
+    an absolute path or a run of `..`, pointing at another folder or drive.
+    """
+    target = os.path.normcase(_as_opened(path))
+    base = os.path.normcase(_as_opened(folder)).rstrip(os.sep)
+    return target == base or target.startswith(base + os.sep)
 
 
 def verify_manifest(
@@ -290,6 +361,7 @@ def verify_manifest(
     bypass_cache: bool = True,
     find_unlisted: bool = True,
     check_directories: bool = True,
+    confine_to: Path | None = None,
 ) -> VerifyReport:
     """Re-hash everything an MHL describes and compare.
 
@@ -303,27 +375,73 @@ def verify_manifest(
     and not a failure, because a shared root legitimately holds other jobs. A
     rename still fails, as a missing listed file, with the new name shown
     alongside it as unlisted.
+
+    An ASC MHL generation is read together with the generations before it in
+    its history, so passing the newest one verifies the whole history: each
+    path is judged by the latest generation that lists it, and each file is
+    hashed once. Directory hashes stay the verified generation's own.
+
+    `confine_to` is the folder a tree verify was asked about. A classic entry
+    that resolves outside it fails as `OUTSIDE` and is never read: a manifest
+    found under one destination must not pass that destination on the
+    strength of files somewhere else. Verifying a manifest file directly
+    passes no folder, and its entries go wherever its paths say. An ASC MHL
+    entry is always confined to the history's own root, the folder holding
+    `ascmhl/`, because the format defines its paths as relative to it.
     """
     manifest = Path(manifest)
     entries = list(_entries(manifest))
-    report = VerifyReport(manifest=manifest,
-                          algorithm=next((e[1] for e in entries if e[1]), "unknown"))
+    parsed = _ascmhl_root(manifest)
+    if parsed is not None:
+        # One view of the whole history, see `_earlier_generation_entries`.
+        # Appended after the manifest's own entries, so the algorithm below
+        # is still this generation's whenever it hashed anything.
+        entries += _earlier_generation_entries(manifest, entries)
 
     # ASC MHL keeps its manifests in `ascmhl/` at the root of the managed data,
     # so the folder above is what the recorded paths are relative to.
     managed_root = manifest.parent.parent
-    parsed = _ascmhl_root(manifest)
-    listed = {p.resolve() for p, _, _, _ in entries}
+    #: Entry index -> why it is not read at all.
+    outside: dict[int, str] = {}
+    for index, entry in enumerate(entries):
+        if parsed is not None and not _inside(entry.path, managed_root):
+            outside[index] = (f"outside the history's root {managed_root}: an "
+                              "ASC MHL path must stay inside the folder holding "
+                              f"{ASCMHL_DIRNAME}/")
+        elif confine_to is not None and not _inside(entry.path, confine_to):
+            outside[index] = (f"outside {confine_to}: this manifest does not "
+                              "describe the folder being verified; verify the "
+                              "folder it describes, or pass the manifest file "
+                              "itself")
+    report = VerifyReport(manifest=manifest,
+                          algorithm=next((e.algorithm for i, e in enumerate(entries)
+                                          if e.algorithm and i not in outside),
+                                         "unknown"))
+    #: What this generation itself hashed with, None when it hashed nothing.
+    #: Its directory hashes are only recomputed against that: an entry
+    #: inherited from an earlier generation says nothing about them.
+    own_algorithm = next((e.algorithm for i, e in enumerate(entries)
+                          if e.algorithm and i not in outside
+                          and e.recorded_in is None), None)
+
+    # Only what will be read describes the root: an entry pointing at another
+    # drive would otherwise widen the unlisted scan to everything between.
+    listed = {e.path.resolve() for i, e in enumerate(entries) if i not in outside}
     report.root = (managed_root if parsed is not None
                    else _described_root(manifest, listed))
     report.recorded_at = _recorded_at(manifest)
+    report.job_name = _recorded_job_name(manifest)
     ascmhl_root = parsed if check_directories else None
     recorded: dict[str, tuple[str, str]] = {}
     if ascmhl_root is not None:
         recorded, directory_algorithm = _ascmhl_directory_hashes(ascmhl_root)
         # Recomputing is only meaningful when the directory hashes and the file
-        # hashes were taken with the same algorithm.
-        if not recorded or directory_algorithm != report.algorithm:
+        # hashes were taken with the same algorithm, by this generation. One
+        # that hashed nothing of its own (every file it lists failed) has
+        # directory hashes over no files; an inherited entry's algorithm used
+        # to switch the check on for it, and a tree a later manifest had
+        # repaired was then reported as changed.
+        if not recorded or directory_algorithm != own_algorithm:
             ascmhl_root, recorded = None, {}
 
     #: Relative POSIX path -> what it hashes to now, feeding the directory pass.
@@ -332,13 +450,18 @@ def verify_manifest(
     #: re-reported as a fresh failure for every directory above it.
     unsound: set[str] = set()
 
-    def note(path: Path, digest: str | None) -> str | None:
+    def note(entry: _Entry, digest: str | None) -> str | None:
         """Record what a file hashes to now, a `digest` of `None` meaning it
-        cannot stand as evidence at all. Returns the key it was filed under."""
-        if ascmhl_root is None:
+        cannot stand as evidence at all. Returns the key it was filed under.
+
+        Only the verified generation's own entries are noted. Its directory
+        hashes cover its own files and nothing an earlier generation listed,
+        so folding those in would fail every directory above them in a tree
+        that is exactly as recorded."""
+        if ascmhl_root is None or entry.recorded_in is not None:
             return None
         try:
-            relative = path.relative_to(managed_root).as_posix()
+            relative = entry.path.relative_to(managed_root).as_posix()
         except ValueError:
             return None
         if digest is None:
@@ -357,21 +480,34 @@ def verify_manifest(
                 "so this verification may have read from memory rather than "
                 "the device")
 
-    for index, (path, algorithm_key, expected, expected_size) in enumerate(entries):
+    for index, entry in enumerate(entries):
+        path, algorithm_key, expected = entry.path, entry.algorithm, entry.digest
+        as_recorded = dict(expected_size=entry.size,
+                           expected_modified=entry.modified,
+                           recorded_in=entry.recorded_in)
         if progress:
             progress(index, len(entries), path)
 
+        if index in outside:
+            report.verdicts.append(FileVerdict(path, EntryResult.OUTSIDE,
+                                               expected=expected,
+                                               detail=outside[index],
+                                               **as_recorded))
+            continue
         if algorithm_key is None or not expected:
             # Including a hash the manifest itself disowned would contradict the
             # writer, which left it out of the directory hashes for the same
-            # reason. Deliberately not noted either way.
-            report.verdicts.append(FileVerdict(path, EntryResult.NO_CHECKSUM))
+            # reason. Deliberately not noted either way. The recorded size and
+            # date are kept: `supersede` needs them to tell a rerun of the same
+            # card from a different card's file at the same path.
+            report.verdicts.append(FileVerdict(path, EntryResult.NO_CHECKSUM,
+                                               **as_recorded))
             continue
         if not longpath.exists(path):
-            note(path, None)
+            note(entry, None)
             report.verdicts.append(
                 FileVerdict(path, EntryResult.MISSING, expected=expected,
-                            expected_size=expected_size))
+                            **as_recorded))
             continue
 
         try:
@@ -380,24 +516,24 @@ def verify_manifest(
                 _evict(path)
             actual = hash_file(path, algorithm_key)
         except OSError as exc:
-            note(path, None)
+            note(entry, None)
             report.verdicts.append(
                 FileVerdict(path, EntryResult.UNREADABLE, expected=expected,
-                            detail=str(exc)))
+                            detail=str(exc), **as_recorded))
             continue
 
         # Case-folded for hex, exact for C4. An MHL is an interchange format,
         # and plenty of tools write their hex uppercase: comparing those with
         # `==` calls every byte-identical file a mismatch.
         matched = get_algorithm(algorithm_key).digests_match(actual, expected)
-        relative = note(path, actual)
+        relative = note(entry, actual)
         if not matched and relative is not None:
             unsound.add(relative)
         report.verdicts.append(FileVerdict(
             path,
             EntryResult.OK if matched else EntryResult.MISMATCH,
-            expected=expected, actual=actual,
-            expected_size=expected_size, actual_size=actual_size,
+            expected=expected, actual=actual, actual_size=actual_size,
+            **as_recorded,
         ))
 
     # Listing only (see the docstring): unlisted files are reported, never
@@ -592,7 +728,7 @@ def _directory_verdicts(base: Path, recorded: dict[str, tuple[str, str]],
     return verdicts
 
 
-def _ascmhl_entries(manifest: Path, root: ET.Element):
+def _ascmhl_entries(manifest: Path, root: ET.Element) -> Iterator[_Entry]:
     """ASC MHL paths are relative to the root of the managed data, which is the
     parent of the `ascmhl` folder the manifest sits in."""
     base = manifest.parent.parent
@@ -619,7 +755,108 @@ def _ascmhl_entries(manifest: Path, root: ET.Element):
                 algorithm_key = _TAG_TO_ALGORITHM[name]
                 digest = child.text.strip()
                 break
-        yield (base / path_element.text.strip()), algorithm_key, digest, size
+        yield _Entry(base / path_element.text.strip(), algorithm_key, digest,
+                     size, _moment(path_element.get("lastmodificationdate")))
+
+
+_GENERATION_NUMBER = re.compile(r"^([0-9]+)_")
+
+
+def _earlier_generations(manifest: Path) -> list[Path]:
+    """The generations of `manifest`'s history up to it, oldest first, not
+    including `manifest` itself.
+
+    A generation numbered the same as `manifest` is included: a history with
+    two of one number is damaged, and leaving either out would hide what it
+    records. A manifest without a number (not one this tool or the spec names)
+    is taken as the newest, which is how `find_manifests` chose it.
+    """
+    if manifest.parent.name != ASCMHL_DIRNAME:
+        return []
+    match = _GENERATION_NUMBER.match(manifest.name)
+    own = int(match.group(1)) if match else None
+    itself = os.path.normcase(str(manifest.resolve()))
+    earlier: list[Path] = []
+    for candidate in ascmhl_existing_manifests(manifest.parent.parent):
+        if os.path.normcase(str(candidate.resolve())) == itself:
+            continue
+        number = int(_GENERATION_NUMBER.match(candidate.name).group(1))
+        if own is None or number <= own:
+            earlier.append(candidate)
+    return earlier
+
+
+def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entry]:
+    """What earlier generations of an ASC MHL history record and `manifest`
+    does not, the latest record of each path.
+
+    A generation lists only what its own run handled. Card A002 offloaded into
+    the root card A001 used writes a generation listing A002's files alone,
+    and a `--skip-existing` rerun one listing only what it copied. Checking
+    the newest generation by itself therefore passed a tree where A001's clip
+    had failed, and never rechecked the files the rerun skipped. So a history
+    is verified as one view: every path any generation lists, judged by the
+    latest generation that lists it. A path whose latest record is failed or
+    unhashed fails, exactly as an unhashed entry of the newest one does; one
+    whose latest record has a hash is checked against it.
+
+    An earlier *failure* is only dropped for a later record of the same
+    source file: one with a hash, the same size and the same modification
+    date, the rule `supersede` applies between manifests. Card A002's clip
+    landing on the path card A001's clip failed at is a later record of that
+    path and no evidence at all that A001's clip was copied, so A001's failed
+    entry stays, and fails, beside it. An earlier failure that records no
+    size or date (a file a cancelled job never reached) has nothing to
+    compare, and a history records no job name to tie a rerun to it, so it
+    stays too.
+
+    An earlier generation that cannot be read is an error, never skipped: it
+    may be the only record of a failure.
+    """
+    #: Path -> the record it is judged by, the latest one.
+    latest: dict[str, _Entry] = {}
+    #: Failures already reported, so one source failing in three generations
+    #: is one line.
+    failed: set[tuple[str, int | None, _dt.datetime | None]] = set()
+    for entry in own:
+        key = _entry_key(entry.path)
+        latest.setdefault(key, entry)
+        if not _hashed(entry):
+            failed.add((key, entry.size, entry.modified))
+    found: list[_Entry] = []
+    for generation in reversed(_earlier_generations(manifest)):
+        try:
+            root = ET.parse(generation).getroot()
+        except ET.ParseError as exc:
+            raise ValueError(f"earlier generation {generation.name} of this "
+                             f"history cannot be read: {exc}") from exc
+        if root.tag != f"{{{ASCMHL_NAMESPACE}}}hashlist":
+            raise ValueError(f"earlier generation {generation.name} of this "
+                             "history is not an ASC MHL manifest")
+        for entry in _ascmhl_entries(generation, root):
+            key = _entry_key(entry.path)
+            entry = entry._replace(recorded_in=generation)
+            judged = latest.get(key)
+            if judged is None:
+                latest[key] = entry
+            elif _hashed(entry):
+                # A hash a later generation replaced: the later one is the
+                # record of what is at this path now.
+                continue
+            elif _hashed(judged) and _same_facts(entry.size, entry.modified,
+                                                 judged.size, judged.modified):
+                continue
+            if not _hashed(entry):
+                mark = (key, entry.size, entry.modified)
+                if mark in failed:
+                    continue
+                failed.add(mark)
+            found.append(entry)
+    return found
+
+
+def _hashed(entry: _Entry) -> bool:
+    return bool(entry.algorithm and entry.digest)
 
 
 def _described_root(manifest: Path, listed: set[Path]) -> Path:
@@ -676,11 +913,25 @@ def _recorded_at(manifest: Path) -> _dt.datetime | None:
         text = (info.findtext(f"{prefix}{name}") or "").strip()
         if not text:
             continue
-        try:
-            return _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            return None
+        return _moment(text)
     return None
+
+
+def _recorded_job_name(manifest: Path) -> str | None:
+    """The job name a classic manifest records in `creatorinfo/name`.
+
+    ASC MHL's creator info has no field this tool fills with a job name (it
+    records the date, host and tool), so an ASC MHL manifest has none and
+    nothing that depends on job identity can match it.
+    """
+    try:
+        root = ET.parse(manifest).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist":
+        return None
+    name = (root.findtext("creatorinfo/name") or "").strip()
+    return name or None
 
 
 _NUMBERED = re.compile(r"^(?P<base>.*)-(?P<number>[0-9]+)$")
@@ -716,15 +967,16 @@ def _numbering(manifest: Path) -> tuple[tuple[str, ...], tuple[int, ...]]:
     return series, (folder_number, file_number)
 
 
-def _is_newer(candidate: VerifyReport, than: VerifyReport) -> bool:
-    """Whether `candidate` is known to have been written after `than`.
+def _is_newer(candidate: Path, than: Path,
+              when: Callable[[Path], _dt.datetime | None] = _recorded_at) -> bool:
+    """Whether manifest `candidate` is known to have been written after `than`.
 
-    The manifests' own timestamps decide when both have one and they differ.
-    Otherwise (equal to the second, which two quick runs manage, or missing)
-    the numbering decides, and only within one series. Anything else is not
-    known to be newer, which keeps the older entry failing.
+    The manifests' own timestamps (`when`) decide when both have one and they
+    differ. Otherwise (equal to the second, which two quick runs manage, or
+    missing) the numbering decides, and only within one series. Anything else
+    is not known to be newer, which keeps the older entry failing.
     """
-    a, b = candidate.recorded_at, than.recorded_at
+    a, b = when(candidate), when(than)
     if a is not None and b is not None:
         try:
             if a != b:
@@ -732,8 +984,8 @@ def _is_newer(candidate: VerifyReport, than: VerifyReport) -> bool:
         except TypeError:
             # One carries a UTC offset and the other does not.
             pass
-    series_a, position_a = _numbering(candidate.manifest)
-    series_b, position_b = _numbering(than.manifest)
+    series_a, position_a = _numbering(candidate)
+    series_b, position_b = _numbering(than)
     return series_a == series_b and position_a > position_b
 
 
@@ -751,6 +1003,64 @@ def _entry_key(path: Path) -> str:
     # Lexical on purpose, as `reports.mhl._relative` is: `abspath` trims a
     # trailing dot on Windows and would make `clip.mov.` match `clip.mov`.
     return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _same_instant(a: _dt.datetime | None, b: _dt.datetime | None) -> bool:
+    """Both recorded, and the same moment.
+
+    Two aware values are compared as instants, so the same moment written
+    with a different UTC offset (MHL 1.1 writes local time, ASC MHL writes
+    UTC) still matches. An aware value never matches a naive one: there is no
+    knowing which instant the naive one meant.
+    """
+    if a is None or b is None:
+        return False
+    if (a.utcoffset() is None) != (b.utcoffset() is None):
+        return False
+    return a == b
+
+
+def _same_source(older: FileVerdict, newer: FileVerdict) -> bool:
+    """Whether two entries for one path describe the same source file.
+
+    Both sizes and modification dates come from the *source* file, so a
+    genuine rerun of the same card records the same pair, and a different
+    card's clip at the same relative path almost never does. Either value
+    missing on either side is not a match: the older entry keeps failing.
+    """
+    return _same_facts(older.expected_size, older.expected_modified,
+                       newer.expected_size, newer.expected_modified)
+
+
+def _same_facts(size_a: int | None, modified_a: _dt.datetime | None,
+                size_b: int | None, modified_b: _dt.datetime | None) -> bool:
+    return (size_a is not None and size_a == size_b
+            and _same_instant(modified_a, modified_b))
+
+
+def _records_nothing(entry: FileVerdict) -> bool:
+    """An entry with neither a size nor a modification date.
+
+    That is how a file a cancelled job never reached is written: the job knew
+    its path and nothing else. There is no source fact to compare, so only
+    the job name can tie a rerun's entry to it; see `supersede`.
+    """
+    return entry.expected_size is None and entry.expected_modified is None
+
+
+def _same_job(a: VerifyReport, b: VerifyReport) -> bool:
+    """Both manifests name the same job, ignoring case. A manifest with no
+    job name (every ASC MHL one) matches nothing.
+
+    The names are compared whole. A manifest records the job's own name
+    (`Job.recorded_name`), without the `-2` the queue adds to a name that is
+    taken, so a rerun already carries the name of the run it repeats. Taking
+    a trailing number off here instead made `Shoot-100` and `Shoot-101` one
+    job, and kept a card really called `A001-2` from ever matching its own
+    rerun, `A001-2-2`."""
+    if not a.job_name or not b.job_name:
+        return False
+    return a.job_name.casefold() == b.job_name.casefold()
 
 
 def _folder_answered(folder_key: str, newer: VerifyReport) -> bool:
@@ -775,18 +1085,52 @@ def supersede(reports: list[VerifyReport]) -> None:
 
     One direction only. An entry is superseded when it has no hash in its own
     manifest, and a newer manifest for the same destination root lists the
-    same path with a hash that matched just now. A hashed entry is never
-    superseded, so a copy corrupted since an earlier run cannot hide behind a
-    later manifest; and an unhashed entry never answers anything. Directory
-    hash failures are untouched, so a manifest that has them still fails.
+    same path with a hash that matched just now, and both entries record the
+    same size and the same last-modification date. Those two come from the
+    source file, so they are what ties the entries to one card: without them
+    card A002's clip would answer card A001's failed clip at the same relative
+    path, and the tree would pass with A001's clip never copied. An entry
+    that records one of the two and not the other is not superseded.
+
+    An entry that records neither is a file a cancelled job never reached.
+    Cancel and rerun is the ordinary way to recover, so that entry is answered
+    by a matching file in a newer manifest that names the same job
+    (`_same_job`), the same rule a folder marker gets below.
+
+    A hashed entry is never superseded, so a copy corrupted since an earlier
+    run cannot hide behind a later manifest; and an unhashed entry never
+    answers anything. Directory hash failures are untouched, so a manifest
+    that has them still fails.
 
     A source folder that could not be listed (or was a skipped link) is
     recorded as one unhashed entry at the folder's path, and a rerun lists the
     files inside it, never the folder. So such a marker is also superseded by a
     newer manifest for the same root that lists at least one hashed file under
     that folder, when every entry it lists under the folder matched and none of
-    them is unhashed.
+    them is unhashed. A marker records no size or date, so here the two
+    manifests must also name the same job (`_same_job`); an ASC MHL manifest
+    records no job name, so its markers are never superseded this way. Only
+    an entry that records no size or date is treated as a marker: a failed
+    *file* records both, and is answered by the same source file or not at
+    all.
+
+    "Later" is judged entry by entry, by the manifest that *recorded* each
+    one. An ASC MHL report carries the entries of every generation of its
+    history (`FileVerdict.recorded_in`), so the report's own date is only its
+    newest generation's. Going by that date let a checksum recorded in
+    generation 1 answer a failure written after it, once any later generation
+    existed, and stopped a repair written between two generations from
+    answering generation 1's failure. `superseded_by` names the manifest
+    that recorded the answer.
     """
+    moments: dict[Path, _dt.datetime | None] = {
+        report.manifest: report.recorded_at for report in reports}
+
+    def when(manifest: Path) -> _dt.datetime | None:
+        if manifest not in moments:
+            moments[manifest] = _recorded_at(manifest)
+        return moments[manifest]
+
     for older in reports:
         pending = [v for v in older.verdicts
                    if v.result is EntryResult.NO_CHECKSUM and v.superseded_by is None]
@@ -795,20 +1139,32 @@ def supersede(reports: list[VerifyReport]) -> None:
         for newer in reports:
             if newer is older or not _same_root(newer, older):
                 continue
-            if not _is_newer(newer, older):
-                continue
-            matched = {_entry_key(v.path) for v in newer.verdicts
+            matched = {_entry_key(v.path): v for v in newer.verdicts
                        if v.result is EntryResult.OK and v.expected}
+            same_job = _same_job(older, newer)
             for verdict in pending:
                 if verdict.superseded_by is not None:
                     continue
+                failed_in = verdict.recorded_in or older.manifest
                 key = _entry_key(verdict.path)
-                if key in matched or _folder_answered(key, newer):
+                answer = matched.get(key)
+                if answer is not None:
+                    answered_in = answer.recorded_in or newer.manifest
+                    if not _is_newer(answered_in, failed_in, when):
+                        continue
+                    if _same_source(verdict, answer) or (
+                            same_job and _records_nothing(verdict)):
+                        verdict.superseded_by = answered_in
+                elif (same_job and _records_nothing(verdict)
+                      and _is_newer(newer.manifest, failed_in, when)
+                      and _folder_answered(key, newer)):
                     verdict.superseded_by = newer.manifest
 
 
 def verify_tree(root: Path, **options) -> list[VerifyReport]:
-    """Verify every MHL found under `root`, with `supersede` applied."""
+    """Verify every MHL found under `root`, with `supersede` applied. Every
+    entry is confined to `root`; see `verify_manifest`."""
+    options.setdefault("confine_to", Path(root))
     reports = [verify_manifest(manifest, **options)
                for manifest in find_manifests(root)]
     supersede(reports)

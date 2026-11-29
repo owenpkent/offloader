@@ -353,6 +353,11 @@ class Job:
     #: manifests can list them unhashed instead of reading as complete, and
     #: counted in the summary of a cancelled job.
     not_attempted: list[Path] = field(default_factory=list)
+    #: The job's own name, where `name` carries a `-2` the queue added to
+    #: tell two entries for one card apart (`naming.build_with_identity`).
+    #: None when the name was never disambiguated, which is every CLI job.
+    #: Keyword-only, so the fields after it keep their positions.
+    identity: str | None = field(default=None, kw_only=True)
     #: For a selection (a timeline offload), each source's path beneath every
     #: destination root, as the selector laid it out. Empty for a scanned
     #: card, whose layout is derived from `source_root`. Needed to say where a
@@ -371,6 +376,13 @@ class Job:
     #: it keeps the job from reading as a plain "Verified": a later `verify`
     #: depends on the manifest that is missing.
     report_failures: list[str] = field(default_factory=list)
+
+    @property
+    def recorded_name(self) -> str:
+        """The name manifests record for this job: its identity, so a rerun
+        the queue renamed `A001-2` still names the job `A001`. `verify` ties
+        a rerun to the entries only a job name can answer by this name."""
+        return self.identity or self.name
 
     @property
     def reports_folder(self) -> str:

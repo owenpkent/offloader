@@ -316,9 +316,10 @@ def test_verify_catches_a_flipped_bit_in_an_ascmhl_tree(history):
     assert report.failures[0].result is verify.EntryResult.MISMATCH
 
 
-def test_verify_uses_only_the_newest_generation(tmp_path: Path):
-    """Every generation covers the same files; hashing all of them would triple
-    the work for no extra evidence."""
+def test_a_history_is_found_once_by_its_newest_generation(tmp_path: Path):
+    """The newest generation stands for the history: `verify_manifest` reads
+    the earlier ones through it, so the media is hashed once, not once per
+    generation."""
     payloads = {"a.mov": b"aaaa"}
     for _ in range(3):
         job, destination = _offload(tmp_path, payloads)
@@ -513,7 +514,11 @@ def _offload_card(tmp_path: Path, card_name: str, destination: Path,
 def test_a_second_card_in_the_same_root_leaves_both_verified(tmp_path: Path):
     """REGRESSION. Only the newest generation is found, and the verifier used
     to hash card A001 and its reports as unexpected files and fold them into
-    the root hash, failing a healthy pair of copies."""
+    the root hash, failing a healthy pair of copies.
+
+    Card A001's clip is recorded only in the first generation. It is checked
+    against that record, as part of the history, and kept out of the second
+    generation's directory hashes, which never covered it."""
     destination = tmp_path / "shoot"
     _offload_card(tmp_path, "A001", destination)
     _offload_card(tmp_path, "A002", destination)
@@ -523,8 +528,9 @@ def test_a_second_card_in_the_same_root_leaves_both_verified(tmp_path: Path):
     report = verify.verify_manifest(manifests[0])
     assert report.passed, report.summary()
     assert all(v.ok for v in report.directories)
-    # The other card is mentioned, not hashed and not a failure.
-    assert any("A001_C001.mov" in p.name for p in report.unlisted)
+    assert sorted(v.path.name for v in report.verdicts) == [
+        "A001_C001.mov", "A002_C001.mov"]
+    assert not any("A001_C001.mov" in p.name for p in report.unlisted)
     assert cli.main(["verify", str(destination), "--quiet"]) == 0
 
 

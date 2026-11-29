@@ -113,9 +113,16 @@ file checksum in its own right — `--hash c4`.
 offloader verify D:\video\A001
 ```
 
-Only the newest generation of a history is checked. Every generation covers the
-same files, so verifying all of them would hash the media once per generation
-for no additional evidence.
+A history is checked as one view. A generation lists only what its own run
+handled (a second card into the same root, a `--skip-existing` rerun), so the
+newest one alone can omit a failure or a file an earlier one recorded. Every
+path any generation lists is judged by the latest generation that lists it: a
+`failed` or unhashed latest record fails, a hashed one is checked, and each
+file is hashed once however many generations list it. An earlier failure is
+dropped only for a later hashed record of the same source file (same size and
+modification date); otherwise it is still reported. Directory hashes are the
+newest generation's, over the files it lists. The rules and limits are in
+[data-safety.md](data-safety.md#an-asc-mhl-history-is-verified-as-one).
 
 Digests, file and directory alike, are compared per algorithm rather than as
 plain strings. Hex formats compare case-insensitively, because a manifest is an
