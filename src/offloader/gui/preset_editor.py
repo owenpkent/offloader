@@ -42,6 +42,16 @@ PARANOID_TOOLTIP = (
     "the one fault no checksum can see, because the checksum is taken from what "
     "the read returned.\n\nCosts a second full pass over the card."
 )
+#: The engine's refusal message names this label, so it is quoted there too:
+#: change both together (a test holds them to each other).
+REPLACE_EXISTING_LABEL = "Replace existing files whose content differs"
+REPLACE_EXISTING_TOOLTIP = (
+    "Lets the job overwrite an existing destination file whose content differs "
+    "from the file being copied.\n\nOff by default: such a file is kept and "
+    "that copy fails, because a second card with the same folder layout would "
+    "otherwise replace the first card's verified copies, and the first card "
+    "may already have been formatted. Identical files are replaced either way."
+)
 
 
 def _form() -> QFormLayout:
@@ -155,6 +165,17 @@ class PresetEditor(QDialog):
         self._skip.setToolTip(
             "Compares size only, never contents. A speed option, not a safety "
             "one, do not use it on a tree whose integrity is in question.")
+        self._proxies_first = QCheckBox("Copy proxies before the originals")
+        self._proxies_first.setToolTip(
+            "Proxy folders are tiny next to camera originals, so moving them "
+            "first costs the job almost nothing and lets an edit start while "
+            "the originals are still copying. The report is unaffected: it "
+            "always reads in tree order.")
+        self._proxies_first.setChecked(self._source.proxies_first)
+        self._proxies_first.setEnabled(self._source.profile is Profile.MEDIA)
+        self._replace = QCheckBox(REPLACE_EXISTING_LABEL)
+        self._replace.setChecked(self._source.replace_existing)
+        self._replace.setToolTip(REPLACE_EXISTING_TOOLTIP)
         self._paranoid = QCheckBox(PARANOID_LABEL)
         self._paranoid.setChecked(self._source.paranoid)
         self._paranoid.setToolTip(PARANOID_TOOLTIP)
@@ -184,7 +205,9 @@ class PresetEditor(QDialog):
         copying.addRow("Verification", self._verification)
         copying.addRow("Exclude", self._excludes)
         copying.addRow("Options",
-                       column(self._preserve, self._skip, self._paranoid))
+                       column(self._preserve, self._skip,
+                              self._proxies_first, self._replace,
+                              self._paranoid))
 
         paperwork = _form()
         paperwork.addRow("Reports", row(*report_row))
@@ -209,7 +232,9 @@ class PresetEditor(QDialog):
     def _on_profile_changed(self) -> None:
         # A data transfer never decodes a file, so contact-sheet thumbnails do
         # not apply — disable the control rather than let it imply otherwise.
-        self._thumbnails.setEnabled(self._profile.currentData() == Profile.MEDIA.value)
+        is_media = self._profile.currentData() == Profile.MEDIA.value
+        self._thumbnails.setEnabled(is_media)
+        self._proxies_first.setEnabled(is_media)
 
     def _choose_logo(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -236,6 +261,8 @@ class PresetEditor(QDialog):
             naming_template=self._naming.text().strip() or "{card}",
             preserve_structure=self._preserve.isChecked(),
             skip_existing=self._skip.isChecked(),
+            proxies_first=self._proxies_first.isChecked(),
+            replace_existing=self._replace.isChecked(),
             paranoid=self._paranoid.isChecked(),
             excludes=excludes,
             logo=Path(logo_text) if logo_text else None,

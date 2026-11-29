@@ -18,20 +18,14 @@ from PySide6.QtCore import QObject, QThread, Signal
 from .. import engine, history, naming
 from ..models import Job
 from ..presets import Preset
-from ..reports import WRITERS
+from ..reports import paperwork
 from ..volumes import default_source_name
 
 #: Trailing window over which throughput is measured. Long enough to smooth
 #: per-chunk jitter, short enough that a stall shows up within seconds.
 RATE_WINDOW_SEC = 5.0
 
-REPORT_FILENAMES = {
-    "pdf": "JobReport.pdf",
-    "csv": "JobReport.csv",
-    "mhl": "JobReport.mhl",
-    "ascmhl": "ascmhl",
-    "html": "JobReport.html",
-}
+REPORT_FILENAMES = paperwork.REPORT_FILENAMES
 
 
 class JobState(str, Enum):
@@ -56,6 +50,9 @@ class QueueItem:
     source: Path
     name: str
     preset: Preset
+    #: The job's own name, without the suffix auto-naming adds to a taken
+    #: one. What the manifests record; see `Job.identity`.
+    identity: str | None = None
     state: JobState = JobState.QUEUED
     fraction: float = 0.0
     stage: str = ""
@@ -167,7 +164,8 @@ class _Runner(QThread):
     def run(self) -> None:  # noqa: D102 - QThread entry point
         item = self._item
         try:
-            options = item.preset.to_options(job_name=item.name)
+            options = item.preset.to_options(job_name=item.name,
+                                             job_identity=item.identity)
             job = engine.run(item.source, options, self._on_progress, item.control)
             reports = self._write_reports(job, item.preset)
             self.completed.emit(item.identifier, job, reports, None)
@@ -177,41 +175,12 @@ class _Runner(QThread):
     def _write_reports(self, job: Job, preset: Preset) -> list[Path]:
         if job.cancelled or not preset.reports or not job.destination_roots:
             return []
-        out_dir = job.destination_roots[0] / f"{job.name}_Reports"
-        written: list[Path] = []
-        for key in preset.reports:
-            writer = WRITERS.get(key)
-            if writer is None:
-                continue
-            try:
-                written.append(writer(job, out_dir / REPORT_FILENAMES[key],
-                                      logo=preset.logo, footer=preset.footer))
-            except Exception:
-                # A report that fails to render must not invalidate a good copy.
-                continue
-
-        if "ascmhl" in preset.reports:
-            from ..ascmhl import write_manifest
-            for index, root in enumerate(job.destination_roots[1:], start=1):
-                try:
-                    written.append(write_manifest(job, root,
-                                                  destination_index=index))
-                except Exception:
-                    continue
-
-        if "mhl" in preset.reports:
-            # Each copy needs its own manifest, or the second destination has
-            # nothing to re-verify itself against.
-            for index, root in enumerate(job.destination_roots[1:], start=1):
-                target = root / f"{job.name}_Reports" / REPORT_FILENAMES["mhl"]
-                if target.parent == out_dir:
-                    continue
-                try:
-                    written.append(WRITERS["mhl"](job, target,
-                                                  destination_index=index))
-                except Exception:
-                    continue
-        return written
+        # The shared writer: one manifest inside every destination, never
+        # over an existing one, and every failure recorded on the job so the
+        # queue row and the completion summary show it. A report that fails
+        # to render still never changes a file's status.
+        return paperwork.write_reports(job, list(preset.reports),
+                                       logo=preset.logo, footer=preset.footer)
 
 
 class QueueController(QObject):
@@ -234,15 +203,20 @@ class QueueController(QObject):
     # ---------------------------------------------------------------- queue
     def enqueue(self, source: Path, preset: Preset, name: str | None = None) -> QueueItem:
         source = Path(source)
-        resolved = name or naming.build(
-            preset.naming_template, source,
-            volume_label=default_source_name(source), taken=self._taken_names()
-        )
+        if name:
+            resolved = identity = name
+        else:
+            resolved, identity = naming.build_with_identity(
+                preset.naming_template, source,
+                volume_label=default_source_name(source),
+                taken=self._taken_names()
+            )
         item = QueueItem(
             identifier=self._next_id,
             source=source,
             name=resolved,
             preset=preset,
+            identity=identity,
         )
         self._next_id += 1
         self.items.append(item)

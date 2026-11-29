@@ -37,6 +37,14 @@ DEFAULT_SETTINGS = {
 }
 
 
+def _bullets(lines: list[str], limit: int = 12) -> str:
+    """Up to `limit` lines as a bullet list, saying how many were left out."""
+    text = "\n".join(f"• {line}" for line in lines[:limit])
+    if len(lines) > limit:
+        text += f"\n… and {len(lines) - limit} more"
+    return text
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -284,7 +292,8 @@ class MainWindow(QMainWindow):
         except OSError:
             return True
 
-        previous = self.controller.history.find(signature)
+        previous = self.controller.history.find(
+            signature, history.legacy_fingerprint(paths, Path(source)))
         if not previous:
             return True
 
@@ -330,18 +339,33 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"“{item.name}” failed", 10000)
         elif item.state is JobState.CANCELLED:
             self.statusBar().showMessage(f"“{item.name}” cancelled", 6000)
-        elif item.job is not None and item.job.warnings:
-            shown = item.job.warnings[:12]
-            body = "\n".join(f"• {warning}" for warning in shown)
-            if len(item.job.warnings) > len(shown):
-                body += f"\n… and {len(item.job.warnings) - len(shown)} more"
+        elif item.job is not None and (item.job.report_failures
+                                       or item.job.warnings):
+            # A missing manifest leaves a later verify with nothing to check
+            # against, and a warning (a clip that would not parse, a link
+            # that was skipped) matters while the card is still in hand.
+            # Both are shown together; neither may hide the other.
+            job = item.job
+            failures = job.report_failures
+            sections: list[str] = []
+            if failures:
+                sections.append(
+                    f"“{item.name}” copied, but {len(failures)} report(s) "
+                    f"could not be written:\n\n{_bullets(failures)}")
+            if job.warnings:
+                count = (f"{len(job.warnings)} warning(s):\n\n"
+                         f"{_bullets(job.warnings)}")
+                sections.append(count if failures
+                                else f"“{item.name}” completed, but with {count}")
             QMessageBox.warning(
-                self, "Offload finished with warnings",
-                f"“{item.name}” completed, but with "
-                f"{len(item.job.warnings)} warning(s):\n\n{body}")
+                self,
+                "Offload finished, but reports failed" if failures
+                else "Offload finished with warnings",
+                "\n\n".join(sections))
             self.statusBar().showMessage(
-                f"“{item.name}” {item.job.final_status.lower()} with "
-                f"{len(item.job.warnings)} warning(s)", 10000)
+                f"“{item.name}” {job.final_status.lower()}"
+                + (f" with {len(job.warnings)} warning(s)"
+                   if job.warnings else ""), 10000)
         elif item.job is not None:
             self.statusBar().showMessage(
                 f"“{item.name}” {item.job.final_status.lower()} — "
