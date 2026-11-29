@@ -279,6 +279,21 @@ def next_sequence(root: Path) -> int:
     return max(used, default=0) + 1
 
 
+def parse_manifest(manifest: Path) -> ET.Element:
+    """The root element of a manifest file, or `ET.ParseError`.
+
+    `ET.parse` has two more ways to say "this is not a manifest" than
+    `ParseError`, both from the XML declaration: an unknown encoding name is
+    a `LookupError` and a multi-byte one such as Shift-JIS is a `ValueError`.
+    One damaged byte in `encoding="UTF-8"` is enough to reach the first. They
+    are folded in here so every caller has one exception to catch.
+    """
+    try:
+        return ET.parse(manifest).getroot()
+    except (LookupError, ValueError) as exc:
+        raise ET.ParseError(f"{manifest}: {exc}") from exc
+
+
 def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
     """{relative path: {algorithm tag: digest}} from an existing manifest.
 
@@ -287,7 +302,7 @@ def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
     """
     result: dict[str, dict[str, str]] = {}
     try:
-        root = ET.parse(manifest).getroot()
+        root = parse_manifest(manifest)
     except (ET.ParseError, OSError):
         return result
 

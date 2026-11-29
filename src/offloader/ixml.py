@@ -162,6 +162,8 @@ def _ratio(value: str | None) -> float | None:
             rate = float(text)
     except (TypeError, ValueError):
         return None
+    # `float` accepts "inf" and "nan", and a huge ratio overflows to inf: none
+    # is a frame rate, and inf reaches `round()` in `timecode_of` as an error.
     return rate if math.isfinite(rate) and rate > 0 else None
 
 

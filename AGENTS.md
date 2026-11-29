@@ -135,8 +135,12 @@ python -m pytest -q
 Run the deeper property checks when relevant to safety or parser changes:
 
 ```powershell
-python -m pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_edge_cases.py --fuzz -q
+python -m pytest tests/test_fuzz.py tests/test_fuzz_edges.py tests/test_fuzz_parsers.py tests/test_fuzz_state.py tests/test_fuzz_engine.py tests/test_edge_cases.py --fuzz -q
 ```
+
+A module that starts reading outside input needs an entry in
+`tests/fuzz_surfaces.json` in the same change: a fuzz target, or a stated gap.
+See CONTRIBUTING's "Fuzz targets".
 
 Build Python distributions when packaging changes:
 
@@ -161,8 +165,11 @@ reference outputs for formats and checksums over tests that mirror the writer.
 See CONTRIBUTING for existing synthetic BRAW/BWF fixtures and failure helpers.
 
 CI configuration is in [ci.yml](.github/workflows/ci.yml): cross-platform
-tests, a Python minimum-version job, ffmpeg coverage, property-test soak, and
-wheel/sdist validation. A configured job is not evidence of a passing run.
+tests, a Python minimum-version job, ffmpeg coverage, and wheel/sdist
+validation. The property-test soak runs nightly and on demand in
+[fuzz.yml](.github/workflows/fuzz.yml) on Linux and Windows, and a failure
+opens or updates a `Fuzz failure: <os>` issue. A configured job is not
+evidence of a passing run.
 Report what was actually executed and any skips or environment limitations.
 
 ## Implementation, documentation, and releases

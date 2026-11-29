@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 
 ```sh
 pytest                      # run the full suite
-pytest --fuzz               # property tests at 3000 examples each, about 3 min
+pytest --fuzz               # property tests at 3000 examples each, about 7 min
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
@@ -59,6 +59,44 @@ python tools/screenshots.py         # rewrites docs/images/
 
 It runs the real app against a throwaway config directory and invented volumes,
 so it neither reads your presets nor puts your drive labels in the README.
+
+## Fuzz targets
+
+[`tests/fuzz_surfaces.json`](tests/fuzz_surfaces.json) lists every module
+that reads or renders input offloader did not write, with the property tests
+that fuzz it, or a `gap` saying what is not fuzzed yet. A module that starts
+parsing card data, a manifest, a timeline or a state file comes with an entry
+in the same change: a new target, or an honest gap. `tests/test_fuzz_surfaces.py`
+fails on an unclassified module, a target that is not a `@given` test, a fuzz
+test no surface claims, or a soak workflow that no longer runs on a schedule.
+
+The soak (`pytest --fuzz`, about 3000 examples per property) is too slow for
+every pull request, so [`fuzz.yml`](.github/workflows/fuzz.yml) runs it
+nightly on Linux and Windows, and on demand with a chosen example count
+(`OFFLOADER_FUZZ_EXAMPLES` locally). Pull requests still run every property
+at 100 examples and replay the seed corpus. A nightly failure opens or
+updates a `Fuzz failure: <os>` issue with the falsifying examples and their
+`@reproduce_failure` lines; paste one above the failing test to replay it,
+then fix it as below.
+
+A target checks the answer, not just that nothing raised. Wrap the call in
+`fuzz_oracle.bounded` (documented exceptions only, a time and memory ceiling)
+and add the property only a correct parser satisfies: a round trip, a
+reference implementation, or for anything that feeds a verdict, that a pass
+is backed by a hash taken now. Use `fuzz_oracle.scaled(n)` for a per-test
+example budget, so `--fuzz` still deepens it.
+
+Byte-level targets live in [`tests/fuzz_targets.py`](tests/fuzz_targets.py)
+as `bytes -> None` functions, so the Hypothesis tests and the seed replay
+state each property once. Their seeds are in `tests/fuzz_corpus/<target>/`,
+generated from the unit-test builders by `python tests/make_fuzz_seeds.py`
+(small, reproducible, never copied off a real card), and
+`tests/test_fuzz_corpus.py` replays every one on each test run.
+
+A bug a target finds becomes three things in the same change: the fix, a
+deterministic regression test, and the failing input, both as an `@example`
+on the target that found it and as a `regress-<what>` seed in
+`make_fuzz_seeds.py`. Check that the test and the seed fail without the fix.
 
 ## Testing without a card
 

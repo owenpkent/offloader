@@ -1,0 +1,146 @@
+name: Fuzz
+
+# The soak: every property test at a deep example budget. Too slow for every
+# pull request, where the ordinary suite already runs each property at 100
+# examples and replays the committed seed corpus. Here it runs nightly and on
+# demand, on Linux and on Windows, whose paths, junctions and file locking are
+# where a card offload is most likely to differ.
+#
+# Permissions are split as in markcopy's fuzz workflow: the job that runs
+# untrusted-input tests holds a read-only token, and only the reporting job
+# can write issues.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      examples:
+        description: Examples per property (the --fuzz default is 3000)
+        required: false
+        default: "3000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  QT_QPA_PLATFORM: offscreen
+  PYTHONUTF8: "1"
+
+jobs:
+  soak:
+    name: soak / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      # Replaced by the test output below. If setup fails first, this is the
+      # log the artifact carries, so that platform still gets an issue.
+      - run: echo "The soak did not reach the tests." > soak.log
+        shell: bash
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      # Hypothesis replays every failing example it has saved before
+      # generating new ones, so a failure found one night is retried first
+      # the next. A per-run key with a prefix restore carries the newest
+      # database forward.
+      - uses: actions/cache@v4
+        with:
+          path: .hypothesis
+          key: hypothesis-${{ matrix.os }}-${{ github.run_id }}
+          restore-keys: hypothesis-${{ matrix.os }}-
+
+      - name: Run every property test at soak depth
+        shell: bash
+        env:
+          OFFLOADER_FUZZ_EXAMPLES: ${{ inputs.examples || '3000' }}
+        # The whole suite, so a new fuzz module needs no change here.
+        run: |
+          set -o pipefail
+          pytest --fuzz -q 2>&1 | tee soak.log
+
+      - name: Keep the log and the example database
+        # Not `failure()`: a job that hits timeout-minutes ends cancelled.
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ matrix.os }}
+          path: |
+            soak.log
+            .hypothesis/
+          retention-days: 30
+
+  report:
+    name: file the failure
+    needs: soak
+    # Any soak outcome but success, timeouts included. A run cancelled by
+    # hand files one too; close it if it says nothing.
+    if: ${{ always() && needs.soak.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: soak-*
+      - name: Open or update an issue per failing platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          shopt -s nullglob
+          folders=(soak-*/)
+          if [ ${#folders[@]} -eq 0 ]; then
+            # Failed before the log existed: setup, install, or a timeout.
+            folders=("soak-unknown/")
+          fi
+          for folder in "${folders[@]}"; do
+            platform="${folder#soak-}"; platform="${platform%/}"
+            title="Fuzz failure: ${platform}"
+            {
+              echo "The nightly soak failed on \`${platform}\`: ${RUN_URL}"
+              echo
+              if [ -f "${folder}soak.log" ]; then
+                echo "Each falsifying example is printed with a \`@reproduce_failure\`"
+                echo "line that replays it locally. The log and the example database"
+                echo "are attached to the run as \`soak-${platform}\`."
+                echo
+                echo '```'
+                found=$(sed -n -E '/^(FAILED|E  |Falsifying|@reproduce_failure)/p' "${folder}soak.log" | head -n 80)
+                if [ -n "${found}" ]; then
+                  echo "${found}"
+                else
+                  # No test failed: setup broke, or the job ran out of time.
+                  tail -n 40 "${folder}soak.log"
+                fi
+                echo '```'
+              else
+                echo "No log was produced: the job failed before the tests ran or"
+                echo "timed out. Treat the harness as broken until the run says why."
+              fi
+            } > body.md
+            existing=$(gh issue list --state open --search "in:title \"${title}\"" \
+                         --json number,title --jq ".[] | select(.title == \"${title}\") | .number" | head -n 1)
+            if [ -n "${existing}" ]; then
+              gh issue comment "${existing}" --body-file body.md
+            else
+              gh issue create --title "${title}" --body-file body.md
+            fi
+          done

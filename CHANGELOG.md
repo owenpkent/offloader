@@ -8,7 +8,36 @@ project uses [semantic versioning][semver].
 
 ## [Unreleased]
 
+### Fixed
+
+Found by `tests/test_fuzz_parsers.py` and `tests/test_fuzz_state.py`, which
+fuzz the documents offloader reads back and the files it keeps between
+runs. Each fix has the reproduction that found it.
+
+- **One damaged byte in a previous ASC MHL manifest cost the next one.** An
+  XML declaration reading `encoding="TF-8"` raised `LookupError`, and a
+  multi-byte encoding a `ValueError`, where the reader expected only a parse
+  error. The ASC MHL report then failed (recorded, not silent) instead of
+  starting a new generation. `verify` now reports such a manifest as one that
+  will not parse.
+- **A deeply nested state file stopped the history loading.** `[[[[...`
+  raised `RecursionError`, which `read_json` did not treat as damage, so the
+  promise that a corrupt state file never stops an offload did not hold.
+- **One overflowing count dropped a history record.** A `file_count` of
+  `1e400` made `int()` raise `OverflowError`, losing the record and the
+  duplicate-card warning its fingerprint provides. The count is now zero.
+- **An iXML frame rate of `inf` reached the sound report.** `float()` accepts
+  `inf`, and a huge ratio overflows to it. Non-finite rates are now ignored,
+  like a zero or negative one.
+
 ### Changed
+
+- **The property-test soak runs nightly, on Linux and Windows.** It took
+  about 7 minutes on every pull request and ran on Linux only. `fuzz.yml`
+  now runs it on a schedule and on demand, keeps Hypothesis's database of
+  failing examples between runs, and opens or updates a `Fuzz failure: <os>`
+  issue with the reproduction when it fails. Pull requests still run every
+  property at the quick budget and replay the seed corpus.
 
 - **Full verification is the default.** The read-back is the only mode that
   proves what is on the destination device, and the default should be the one

@@ -49,11 +49,12 @@ def read_json(path: Path, default: Any) -> Any:
     Config corruption must never stop someone offloading a card, so a bad file
     is treated as an empty one. That includes a file that is not valid UTF-8:
     `read_text` raises UnicodeDecodeError, which is a ValueError rather than an
-    OSError, and json.JSONDecodeError is a ValueError too.
+    OSError, and json.JSONDecodeError is a ValueError too. Deep nesting is a
+    RecursionError, which is neither, and one line of `[[[[` is enough.
     """
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return default
 
 

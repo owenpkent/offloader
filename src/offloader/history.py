@@ -137,7 +137,7 @@ class HistoryEntry:
         def count(key: str) -> int:
             try:
                 return int(data.get(key, 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):  # int(inf)
                 return 0
 
         # A JSON string here would otherwise be exploded character by
