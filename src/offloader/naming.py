@@ -80,7 +80,27 @@ def render(template: str, values: dict[str, str]) -> str:
 
 def build(template: str, source: Path, *, volume_label: str | None = None,
           when: _dt.datetime | None = None, taken: Iterable[str] = ()) -> str:
+    """The name alone; see `build_with_identity`."""
+    return build_with_identity(template, source, volume_label=volume_label,
+                               when=when, taken=taken)[0]
+
+
+def build_with_identity(
+        template: str, source: Path, *, volume_label: str | None = None,
+        when: _dt.datetime | None = None, taken: Iterable[str] = (),
+) -> tuple[str, str]:
     """Render `template`, incrementing `{index}` until the name is unused.
+
+    Returns `(name, identity)`. The name is unique among `taken`. The
+    identity is the job's own name, before the `-2` that only tells two queue
+    entries apart: a card queued twice comes out as `A001` and `A001-2`, and
+    both are the job `A001`. Manifests record the identity, which is how a
+    rerun is known to be the same job as the run it repeats. It is kept
+    rather than worked back out of the name, because nothing in a name says
+    whether its last number was appended here: a card really called `A001-2`
+    and the hundredth job of `Shoot-{index}` both end in one that was not.
+    A name that took an `{index}` is its own identity, since each index is a
+    job of its own.
 
     Templates without `{index}` get a `-2`, `-3` suffix instead, so a name
     collision can never silently overwrite an earlier job's reports.
@@ -96,37 +116,16 @@ def build(template: str, source: Path, *, volume_label: str | None = None,
         for index in range(1, len(used) + 2):
             candidate = render(template, context(source, volume_label, when, index))
             if candidate.casefold() not in used:
-                return candidate
+                return candidate, candidate
         # A template whose `{index}` does not survive sanitising renders the
         # same name every time. Fall through to the suffix search rather than
         # handing back a name we know is taken.
 
     base = render(template, context(source, volume_label, when))
     if base.casefold() not in used:
-        return base
+        return base, base
     for suffix in range(2, len(used) + 3):
         candidate = f"{base}-{suffix}"
         if candidate.casefold() not in used:
-            return candidate
+            return candidate, base
     raise AssertionError("unreachable: more candidates than taken names")
-
-
-#: The `-2`, `-3` suffix `build` appends to a name that is already taken.
-_TAKEN_SUFFIX = re.compile(r"^(?P<base>.+)-(?P<number>[1-9][0-9]*)$")
-
-
-def base_name(name: str) -> str:
-    """`name` without the suffix `build` appends when the name is taken.
-
-    Two queue entries for the same card come out as `A001` and `A001-2`, and
-    they are still the same job as far as the card is concerned. Only a
-    number from 2 up is removed, since `build` never appends `-1` or `-0`,
-    and only one written without a leading zero, which is how `build` writes
-    it: `{index}` renders as `003`, so `Shoot-003` and `Shoot-004` stay two
-    different jobs. A name that genuinely ends in `-2` loses it too; nothing
-    in the name can tell the two apart.
-    """
-    match = _TAKEN_SUFFIX.match(name)
-    if match and int(match.group("number")) >= 2:
-        return match.group("base")
-    return name

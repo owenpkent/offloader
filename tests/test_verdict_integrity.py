@@ -929,9 +929,13 @@ def test_an_unhashed_entry_is_superseded_only_by_the_same_source_file(
     "older_name, newer_name, passes",
     [
         ("A001", "A001", True),
-        ("A001", "A001-2", True),        # the queue's name for the rerun
+        ("A001", "a001", True),
         ("A001", "A002", False),         # another card's clip at this path
-        ("Shoot-003", "Shoot-004", False),   # `{index}`, not a rerun suffix
+        # A manifest records the job's own name, so a number on the end is
+        # part of it and never a rerun: these are all different jobs.
+        ("A001", "A001-2", False),
+        ("Shoot-003", "Shoot-004", False),
+        ("Shoot-100", "Shoot-101", False),
         (None, "A001", False),
         ("A001", None, False),
     ])
@@ -982,15 +986,47 @@ def test_cancel_then_rerun_leaves_the_folder_verified(tmp_path):
     assert [v.path.name for v in _report_for(reports, first).superseded] == ["C002.mov"]
 
 
+@pytest.mark.parametrize("card_name, queue_names", [
+    ("A001", ["A001", "A001-2"]),            # an ordinary queued retry
+    ("A001-2", ["A001-2", "A001-2-2"]),      # a card whose own name ends so
+    ("A001", ["A001-2", "A001-3"]),          # two retries, the first run gone
+])
+def test_a_queued_retry_answers_the_cancelled_run_whatever_the_card_is_called(
+        tmp_path, card_name, queue_names):
+    """The queue renames a retry to keep report folders apart, and the
+    manifest records the job's own name either way. Working the job back out
+    of the queue's name failed for a card called `A001-2`, whose retry is
+    `A001-2-2`."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000),
+                            "C002.mov": os.urandom(2000)}, name=card_name)
+    dest = tmp_path / "dst"
+    first_name, retry_name = queue_names
+    cancelled = engine.run(card, _options(dest, job_name=first_name,
+                                          job_identity=card_name))
+    cancelled.not_attempted = [card / "C002.mov"]
+    cancelled.files = [f for f in cancelled.files if f.source.name == "C001.mov"]
+    (dest / "C002.mov").unlink()
+    first = write_mhl(cancelled, dest / f"{first_name}_Reports" / "JobReport.mhl")
+    assert verify.verify_manifest(first).job_name == card_name
+
+    retry = engine.run(card, _options(dest, job_name=retry_name,
+                                      job_identity=card_name))
+    retry.finished = cancelled.finished + _dt.timedelta(seconds=5)
+    write_mhl(retry, dest / f"{retry_name}_Reports" / "JobReport.mhl")
+
+    reports = verify.verify_tree(dest)
+    assert all(report.passed for report in reports), [r.summary() for r in reports]
+    assert [v.path.name for v in _report_for(reports, first).superseded] == ["C002.mov"]
+
+
 @pytest.mark.parametrize(
     "older_name, newer_name, passes",
     [
         ("A001", "A001", True),
         ("A001", "a001", True),
-        ("A001", "A001-2", True),        # the suffix a taken name gets
-        ("A001-3", "A001", True),
         ("A001", "A002", False),
-        ("A001", "A001-1", False),       # never appended, so a different name
+        ("A001", "A001-2", False),       # recorded names are compared whole
+        ("Shoot-100", "Shoot-101", False),
         (None, "A001", False),
         ("A001", None, False),
         ("", "", False),
@@ -1251,6 +1287,37 @@ def test_a_repair_written_between_two_generations_still_answers_the_first(
     (verdict,) = _report_for(reports, second).superseded
     assert (verdict.path.name, verdict.recorded_in.name,
             verdict.superseded_by) == ("C001.mov", first.name, repair)
+
+
+def test_a_generation_that_hashed_nothing_has_no_directory_hashes_to_recheck(
+        tmp_path, monkeypatch):
+    """Generation 1 hashed a clip, generation 2 lists only one it could not
+    read, and a classic manifest then repairs that one. Generation 1's entry
+    is inherited, and its algorithm switched on the recheck of generation 2's
+    directory hashes, which cover no files: the repaired tree was reported
+    with its root and `Clips` changed, and no file failing."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(4000)})
+    dest = tmp_path / "dst"
+    ascmhl.write_manifest(engine.run(card, _options(dest, algorithm="xxh64")),
+                          dest, when=_at(10))
+    (card / "Clips" / "C002.mov").write_bytes(os.urandom(3000))
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C002.mov")
+        failed = engine.run(card, _options(dest, algorithm="xxh64",
+                                           skip_existing=True))
+    second = ascmhl.write_manifest(failed, dest, when=_at(11))
+    repair = _stamp(
+        write_mhl(engine.run(card, _options(dest, algorithm="xxh64",
+                                            skip_existing=True)),
+                  dest / "A001_Reports" / "JobReport.mhl"), _at(12))
+
+    reports = verify.verify_tree(dest)
+    history = _report_for(reports, second)
+    assert [(v.path.name, v.superseded_by) for v in history.superseded] == [
+        ("C002.mov", repair)]
+    assert not history.failures
+    assert not history.directory_failures, history.summary()
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
 
 
 def test_a_checksum_from_an_earlier_generation_does_not_answer_a_later_failure(

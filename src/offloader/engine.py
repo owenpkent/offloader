@@ -561,6 +561,9 @@ class OffloadOptions:
     #: order. See `order_for_transfer`.
     proxies_first: bool = True
     job_name: str | None = None
+    #: The job's own name when `job_name` was made unique by the queue; see
+    #: `Job.identity`. Leave unset when `job_name` is the name as given.
+    job_identity: str | None = None
     thumbnail_dir: Path | None = None
     extra_probe: bool = True
     #: The workflow this offload is. `Profile.DATA` is a generic large-data
@@ -1196,6 +1199,7 @@ def run(source_root: Path, options: OffloadOptions,
         verification=options.verification,
         profile=options.profile,
         hash_label=algorithm.label,
+        identity=options.job_identity,
         started=_dt.datetime.now(),
         os_version=host.os_version,
         processors=host.processors,
@@ -1780,6 +1784,7 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         verification=options.verification,
         profile=options.profile,
         hash_label=algorithm.label,
+        identity=options.job_identity,
         started=_dt.datetime.now(),
         os_version=host.os_version,
         processors=host.processors,

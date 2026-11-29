@@ -36,7 +36,6 @@ from .ascmhl import existing_manifests as ascmhl_existing_manifests
 from .engine import DEFAULT_EXCLUDES, is_excluded
 from .hashers import ALGORITHMS, get_algorithm, hash_file
 from .integrity import evict_from_cache
-from .naming import base_name
 
 #: Where this tool files its own paperwork, as a pattern, for manifests that
 #: do not record the directory itself. A current ASC MHL history carries the
@@ -418,6 +417,12 @@ def verify_manifest(
                           algorithm=next((e.algorithm for i, e in enumerate(entries)
                                           if e.algorithm and i not in outside),
                                          "unknown"))
+    #: What this generation itself hashed with, None when it hashed nothing.
+    #: Its directory hashes are only recomputed against that: an entry
+    #: inherited from an earlier generation says nothing about them.
+    own_algorithm = next((e.algorithm for i, e in enumerate(entries)
+                          if e.algorithm and i not in outside
+                          and e.recorded_in is None), None)
 
     # Only what will be read describes the root: an entry pointing at another
     # drive would otherwise widen the unlisted scan to everything between.
@@ -431,8 +436,12 @@ def verify_manifest(
     if ascmhl_root is not None:
         recorded, directory_algorithm = _ascmhl_directory_hashes(ascmhl_root)
         # Recomputing is only meaningful when the directory hashes and the file
-        # hashes were taken with the same algorithm.
-        if not recorded or directory_algorithm != report.algorithm:
+        # hashes were taken with the same algorithm, by this generation. One
+        # that hashed nothing of its own (every file it lists failed) has
+        # directory hashes over no files; an inherited entry's algorithm used
+        # to switch the check on for it, and a tree a later manifest had
+        # repaired was then reported as changed.
+        if not recorded or directory_algorithm != own_algorithm:
             ascmhl_root, recorded = None, {}
 
     #: Relative POSIX path -> what it hashes to now, feeding the directory pass.
@@ -1040,12 +1049,18 @@ def _records_nothing(entry: FileVerdict) -> bool:
 
 
 def _same_job(a: VerifyReport, b: VerifyReport) -> bool:
-    """Both manifests name the same job, ignoring case and the `-2` suffix
-    the naming adds when a name is already taken. A manifest with no job name
-    (every ASC MHL one) matches nothing."""
+    """Both manifests name the same job, ignoring case. A manifest with no
+    job name (every ASC MHL one) matches nothing.
+
+    The names are compared whole. A manifest records the job's own name
+    (`Job.recorded_name`), without the `-2` the queue adds to a name that is
+    taken, so a rerun already carries the name of the run it repeats. Taking
+    a trailing number off here instead made `Shoot-100` and `Shoot-101` one
+    job, and kept a card really called `A001-2` from ever matching its own
+    rerun, `A001-2-2`."""
     if not a.job_name or not b.job_name:
         return False
-    return base_name(a.job_name).casefold() == base_name(b.job_name).casefold()
+    return a.job_name.casefold() == b.job_name.casefold()
 
 
 def _folder_answered(folder_key: str, newer: VerifyReport) -> bool:

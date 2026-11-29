@@ -46,20 +46,38 @@ def test_collision_without_index_gets_a_suffix():
     assert naming.build("{card}", card, when=WHEN, taken=["A001", "A001-2"]) == "A001-3"
 
 
-def test_base_name_removes_exactly_the_suffix_build_appends():
+def test_the_identity_is_the_name_before_the_suffix_for_a_taken_one():
     taken: list[str] = []
+    names = []
     for _ in range(3):
-        name = naming.build("{card}", Path("A001"), when=WHEN, taken=taken)
-        assert naming.base_name(name) == "A001"
+        name, identity = naming.build_with_identity(
+            "{card}", Path("A001"), when=WHEN, taken=taken)
+        assert identity == "A001"
+        assert naming.build("{card}", Path("A001"), when=WHEN, taken=taken) == name
+        names.append(name)
         taken.append(name)
-    assert naming.base_name("A001-1") == "A001-1"
-    assert naming.base_name("A001-0") == "A001-0"
-    assert naming.base_name("Roll_003") == "Roll_003"
-    assert naming.base_name("A001-10") == "A001"
-    # `{index}` is zero-padded and `build`'s suffix never is, so two jobs
-    # from an indexed template are not one job.
-    assert naming.base_name("Shoot-003") == "Shoot-003"
-    assert naming.base_name("-2") == "-2"
+    assert names == ["A001", "A001-2", "A001-3"]
+
+
+def test_a_card_whose_own_name_ends_in_a_number_keeps_it_as_its_identity():
+    """Nothing in `A001-2` says whether the queue appended the `-2`. Taking
+    it back off made this card's first run `A001` and its rerun `A001-2`,
+    two different jobs."""
+    card = Path("A001-2")
+    assert naming.build_with_identity("{card}", card, when=WHEN) == (
+        "A001-2", "A001-2")
+    assert naming.build_with_identity(
+        "{card}", card, when=WHEN, taken=["A001-2"]) == ("A001-2-2", "A001-2")
+
+
+def test_each_index_of_an_indexed_template_is_its_own_identity():
+    taken = [f"Shoot-{index:03d}" for index in range(1, 100)]
+    hundredth = naming.build_with_identity(
+        "Shoot-{index}", Path("A001"), when=WHEN, taken=taken)
+    assert hundredth == ("Shoot-100", "Shoot-100")
+    assert naming.build_with_identity(
+        "Shoot-{index}", Path("A001"), when=WHEN,
+        taken=taken + ["Shoot-100"]) == ("Shoot-101", "Shoot-101")
 
 
 def test_collision_check_is_case_insensitive():

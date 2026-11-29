@@ -38,6 +38,9 @@ project uses [semantic versioning][semver].
   entries are never superseded. Only an entry with no size or date counts as
   a folder marker. Which entry is later is judged by the manifest that
   recorded it, not by the newest generation of the history it was read from.
+  A classic manifest now records the job's own name, without the `-2` the
+  app's queue adds to a second entry for the same card, and names are
+  compared whole.
 - **An ASC MHL history hid what its earlier generations recorded.** `verify`
   checked only the newest generation, so a clip an earlier card's run had
   recorded as failed passed once a second card wrote a generation of its own,

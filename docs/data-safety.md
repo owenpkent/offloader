@@ -274,9 +274,12 @@ Supersession runs one way only:
   so the job name (MHL 1.1 `creatorinfo/name`) is what ties the rerun to the
   card. Only an entry that records neither is treated as a marker: a failed
   file records both, and files a later run lists under its path never answer
-  it. Names are compared ignoring case and the `-2`, `-3` suffix the queue
-  adds to a name already taken (written without a leading zero, so the
-  `{index}` in `Shoot-003` is never mistaken for it). ASC MHL records no job
+  it. Names are compared whole, ignoring case. A manifest records the job's
+  own name: when the app's queue renames a second entry for a card `A001-2`
+  to keep report folders apart, its manifest still says `A001`, so a queued
+  retry names the same job as the run it repeats. The suffix is never worked
+  back out of a name, since a card can really be called `A001-2` and
+  `Shoot-100` and `Shoot-101` are two jobs. ASC MHL records no job
   name, so a marker in an ASC MHL history is never superseded and keeps
   failing `verify` even after a rerun copied the folder. **Limit:** two
   different cards given the same job name (a naming template without
