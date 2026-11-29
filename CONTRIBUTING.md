@@ -75,6 +75,7 @@ hand, so the suite fakes all of it:
 | A failing destination | `tests/test_data_safety.py` returns handles that raise on write |
 | Corruption | flip a byte and re-verify; size stays identical, checksum does not |
 | An interrupted recording | write a BRAW with `include_moov=False` |
+| A Linux card mount | the `linux_mounts` fixture in `tests/test_volumes.py` writes a fake `mountinfo` and points the scanner at it |
 | A deep Windows path | build until `len(str(path)) > 260` — do not hard-code, the temp root's length varies |
 | A lying BRAW header | `tests/test_fuzz_edges.py::atom` declares whatever size you pass, including the 64-bit extended form |
 | A directory-junction cycle | `tests/test_fuzz_edges.py` shells out to `mklink /J` and skips when it cannot |
