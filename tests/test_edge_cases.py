@@ -223,11 +223,13 @@ def test_render_does_not_substitute_into_a_value_it_already_placed():
 # -------------------------------------------------------------- fingerprint
 
 
-def test_empty_sources_do_not_share_one_fingerprint():
+def test_empty_sources_do_not_share_one_fingerprint(tmp_path: Path):
     """The fingerprint decides whether a card has been offloaded before. Two
-    different empty volumes must not look like the same prior job."""
-    assert history.fingerprint([], Path("/cardA")) != \
-        history.fingerprint([], Path("/cardB"))
+    different empty volumes must not look like the same prior job: an empty
+    listing has no fingerprint, and `find` never matches one."""
+    log = history.History(tmp_path / "history.json")
+    assert not log.find(history.fingerprint([], Path("/cardA")))
+    assert not log.find(history.fingerprint([], Path("/cardB")))
 
 
 # ------------------------------------------------------------ config paths

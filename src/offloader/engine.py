@@ -14,6 +14,7 @@ import queue
 import stat as stat_mod
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +59,10 @@ READ_AHEAD = 3
 #: it has been proven — so an interrupted offload can never leave something that
 #: looks like finished media.
 PARTIAL_SUFFIX = ".offloader-partial"
+
+
+class _ReaderStopped(Exception):
+    """Raised inside the read-ahead thread when the copy stopped under it."""
 
 
 class JobCancelled(Exception):
@@ -111,6 +116,12 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
         seen[resolved] = Path(destination)
 
 
+def _collision_key(path: Path) -> str:
+    """A name as a case-insensitive, normalization-insensitive volume sees it."""
+    text = unicodedata.normalize("NFC", os.path.normcase(str(path)))
+    return unicodedata.normalize("NFC", text.casefold())
+
+
 def assert_no_destination_collisions(
     sources: Sequence[Path], source_root: Path,
     destination_roots: Sequence[Path], preserve_structure: bool,
@@ -125,9 +136,12 @@ def assert_no_destination_collisions(
     which is not at the destination is worse than no report, so this is caught
     up front, before a single byte moves.
 
-    Paths are compared with `os.path.normcase`, so on Windows this also
-    catches two names differing only in case: distinct on the case-sensitive
-    volume they came from, one file on the volume they are going to.
+    Paths are compared casefolded and Unicode-normalized (NFC) on every
+    platform, because whether the destination volume is case-insensitive
+    (NTFS, APFS, exFAT) is unknown from here. Two names differing only in case
+    or composition are distinct on the volume they came from but one file on
+    such a destination. Refusing a flatten that would collide only on a
+    case-insensitive volume is the safe direction.
 
     `relatives` maps a source to its destination-relative path, for a
     selection whose layout the engine did not derive. It matters more there
@@ -145,7 +159,7 @@ def assert_no_destination_collisions(
             else:
                 target = _destination_for(source, source_root, root,
                                           preserve_structure)
-            key = os.path.normcase(str(target))
+            key = _collision_key(target)
             if key in claimed:
                 collisions.append((claimed[key], source, target))
             else:
@@ -845,18 +859,29 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
                 stale = True
 
             def back_off(pause: float) -> None:
-                # Sleep in slices so a pause or cancel is honoured while the
-                # backoff is waited out. A card failing over a stretch can
-                # spend several seconds per chunk here, and a cancel that only
-                # lands once the stretch is over is not much of a cancel.
+                # Waited out in short slices so a pause, cancel, or the copy
+                # stopping for another reason is honoured during the backoff.
+                # A card failing over a stretch can spend several seconds per
+                # chunk here. If the consumer has already failed the job, end
+                # the retry rather than return: returning would send
+                # `retry.call` on to further reads against a failing card, each
+                # possibly a long device timeout, with no wait between them.
                 deadline = time.monotonic() + pause
-                while not stop.is_set():
+                while True:
+                    if stop.is_set():
+                        raise _ReaderStopped()
                     if control is not None:
+                        # `checkpoint` blocks on the resume event, which does
+                        # not know about `stop`, so wait out a pause here.
+                        while control.paused and not stop.is_set():
+                            stop.wait(0.05)
+                        if stop.is_set():
+                            raise _ReaderStopped()
                         control.checkpoint()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return
-                    time.sleep(min(0.2, remaining))
+                    stop.wait(min(0.1, remaining))
 
             while not stop.is_set():
                 if control is not None:
@@ -883,6 +908,10 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
                         break
                     except queue.Full:
                         continue
+        except _ReaderStopped:
+            # The consumer has already failed and is reporting its own error;
+            # a failure recorded here would only compete with it.
+            pass
         except BaseException as exc:      # re-raised on the calling thread
             failure.append(exc)
         finally:
@@ -1148,7 +1177,11 @@ def run(source_root: Path, options: OffloadOptions,
 
     for problem in scan_errors:
         counters.errors.append(problem.describe())
+    # A skipped link left files out just as an unlistable folder does, so it
+    # fails the job and gets an unhashed manifest entry too.
     for link in links:
+        scan_errors.append(ScanProblem(link, "not followed", link=True))
+        counters.errors.append(scan_errors[-1].describe())
         job.warnings.append(
             f"{link} is a symbolic link or junction and was not followed, so "
             "nothing under it was copied; offload its target directly if it "
@@ -1723,9 +1756,10 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         scan_errors=scan_errors,
         preserve_structure=options.preserve_structure,
     )
-    job.warnings.extend(
-        f"{link} is a symbolic link or junction and was not followed"
-        for link in links)
+    for link in links:
+        scan_errors.append(ScanProblem(link, "not followed", link=True))
+        job.warnings.append(
+            f"{link} is a symbolic link or junction and was not followed")
     thumb_dir = options.thumbnail_dir or (source_root / f"{job.name}_Reports" / "thumbs")
     thumb_memo = thumbs.DecoderMemo()
     total = sum(_size_or_zero(p) for p in files)
