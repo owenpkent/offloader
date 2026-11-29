@@ -476,11 +476,48 @@ def test_a_junction_listed_before_its_target_does_not_claim_it(tmp_path):
     dest = tmp_path / "dst"
     job = engine.run(card, _options(dest))
 
-    assert job.final_status == "Verified"
+    # The real folder is copied under its own name; the alias was not entered,
+    # so the job cannot read Verified (see the skipped-link test below).
+    assert job.final_status == "Failed"
     assert (dest / "Z_real" / "C001.mov").read_bytes() == \
         (card / "Z_real" / "C001.mov").read_bytes()
     assert not (dest / "A_alias").exists()
     assert any("A_alias" in warning for warning in job.warnings)
+
+
+def test_report_exit_code_matches_a_failed_verdict_for_unlisted_folders(
+        tmp_path, monkeypatch, capsys):
+    """`report` looked only at FAILED files, so a source folder that could not
+    be listed (or a skipped link) exited 0 while the report said Failed."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    real = engine._is_directory_link
+    monkeypatch.setattr(engine, "_is_directory_link",
+                        lambda path: Path(path).name == "Alias" or real(path))
+    code = cli.main(["report", "--source", str(card), "--report-dir",
+                     str(tmp_path / "paperwork"), "--no-probe", "--quiet"])
+    assert code == 1
+    assert "Alias" in capsys.readouterr().err
+
+
+def test_a_skipped_link_fails_the_job_the_cli_and_verify(tmp_path, monkeypatch,
+                                                        capsys):
+    """A link is not entered, so nothing under it is copied. That is a folder
+    left out, exactly like one that could not be listed: it must not read
+    Verified, the CLI must not exit 0, and the manifest must carry an unhashed
+    entry so `verify` fails too."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    real = engine._is_directory_link
+    monkeypatch.setattr(engine, "_is_directory_link",
+                        lambda path: Path(path).name == "Alias" or real(path))
+    dest = tmp_path / "dst"
+    code = _offload("--source", str(card), "--dest", str(dest), "--report", "mhl")
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Alias" in err
+    assert not (dest / "Alias").exists()
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
 
 
 # ------------------------- P2: a source holding <job>_Reports is not overwritten
@@ -721,3 +758,81 @@ def test_an_uppercase_previous_digest_still_labels_the_file_verified(tmp_path):
                for element in ET.parse(second).getroot().iter(f"{namespace}xxh64")
                if element.get("action")]
     assert actions == ["verified"]
+
+
+# ------------------------- --verify none: skipped-only and empty are incomplete
+
+
+def test_verify_none_skipped_only_and_empty_runs_are_incomplete(tmp_path):
+    """`copy_status` returned "Copied" with no files, or when every file was
+    skipped on size alone, so `exit_code` said OK where its own comment says
+    such runs are incomplete."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(3000)})
+    dest = tmp_path / "dst"
+    first = engine.run(card, _options(dest, verification=VerificationMode.NONE))
+    assert first.copy_status == "Copied"
+    assert cli.exit_code(first) == 0
+
+    again = engine.run(card, _options(dest, verification=VerificationMode.NONE,
+                                      skip_existing=True))
+    assert [f.status for f in again.files] == [FileStatus.SKIPPED]
+    assert again.copy_status == "Incomplete"
+    assert cli.exit_code(again) == cli.EXIT_INCOMPLETE
+
+    nothing = tmp_path / "nothing"
+    nothing.mkdir()
+    empty = engine.run(nothing, _options(tmp_path / "dst2",
+                                         verification=VerificationMode.NONE))
+    assert empty.files == []
+    assert empty.copy_status == "Incomplete"
+    assert cli.exit_code(empty) == cli.EXIT_INCOMPLETE
+
+
+# ------------------- P3: a rerun's files supersede an unlistable-folder marker
+
+
+def _first_run_with_alias_skipped(tmp_path, monkeypatch, capsys):
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        real = engine._is_directory_link
+        patch.setattr(engine, "_is_directory_link",
+                      lambda path: Path(path).name == "Alias" or real(path))
+        assert _offload("--source", str(card), "--dest", str(dest),
+                        "--report", "mhl") == 1
+    capsys.readouterr()
+    return card, dest
+
+
+def test_a_rerun_listing_files_under_a_folder_marker_supersedes_it(
+        tmp_path, monkeypatch, capsys):
+    """The marker sits at the folder's path; a rerun lists the files inside
+    it, never the folder, so the old manifest failed `verify` forever."""
+    card, dest = _first_run_with_alias_skipped(tmp_path, monkeypatch, capsys)
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
+    assert _offload("--source", str(card), "--dest", str(dest),
+                    "--report", "mhl") == 0
+    capsys.readouterr()
+
+    assert cli.main(["verify", str(dest), "--quiet"]) == 0
+    first = dest / "A001_Reports" / "JobReport.mhl"
+    report = _report_for(verify.verify_tree(dest), first)
+    assert report.passed
+    assert [v.path.name for v in report.superseded] == ["Alias"]
+
+
+def test_a_folder_marker_is_not_superseded_while_something_under_it_is_unresolved(
+        tmp_path, monkeypatch, capsys):
+    card, dest = _first_run_with_alias_skipped(tmp_path, monkeypatch, capsys)
+    (card / "Alias" / "C003.mov").write_bytes(os.urandom(1500))
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C003.mov")
+        assert _offload("--source", str(card), "--dest", str(dest),
+                        "--report", "mhl") == 1
+    capsys.readouterr()
+
+    first = dest / "A001_Reports" / "JobReport.mhl"
+    report = _report_for(verify.verify_tree(dest), first)
+    assert not report.passed
+    assert not report.superseded

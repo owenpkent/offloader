@@ -108,6 +108,32 @@ project uses [semantic versioning][semver].
   checked first: it may not be inside the source, be a selected timeline file,
   be a destination root, or be where a copy would land, and an existing file is
   only overwritten if it is empty or holds `run`, `pause` or `cancel`.
+- **A folder marker in a failed run's manifest could never be superseded.** A
+  rerun lists the files inside a folder that could not be listed, never the
+  folder, so the marker kept failing `verify`. A newer manifest now supersedes
+  it when it lists at least one hashed file under the folder and everything it
+  lists there matched.
+
+- **`--verify none` read "Copied" for a run that copied nothing.** An empty
+  source, or a rerun where every file was skipped on size alone, exited `0`.
+  Under `none`, "Copied" now needs at least one file actually copied; the rest
+  are Incomplete (exit `4`), as in the verified modes.
+
+- **An infinite retry wait was never capped.** `Infinity` or `1e999` in
+  presets.json, or a delay times backoff that overflowed, survived the clamp
+  and `time.sleep(inf)` stalled the transfer. Delay and computed wait are now
+  both capped at five minutes; NaN counts as no wait.
+
+- **`report` exited `0` for a job the report called Failed.** It checked only
+  failed files, so an unlistable source folder or a skipped link passed. It now
+  exits `1` whenever the report's verdict is Failed.
+
+- **The duplicate-card warning stopped matching cards offloaded before.** The
+  fingerprint is seeded with the source's folder name (and adds nothing for a
+  drive root, where cards mount). Entries saved by earlier versions are now
+  matched too, through their legacy fingerprint, without rewriting the history
+  file. An empty listing has no fingerprint and never matches a prior offload.
+
 - **`verify` passed a destination whose offload had failed a file.** The
   manifest listed only the files that copied, so a clip that failed was simply
   absent and `verify` said "VERIFIED - safe to erase the source". MHL and ASC
@@ -140,7 +166,9 @@ project uses [semantic versioning][semver].
 - **A junction listed before its target claimed the real folder.** The real
   folder was skipped and its files landed under the alias. Directory symlinks
   and junctions are no longer entered at all, and each one skipped is named in
-  a warning.
+  a warning. A skipped link also fails the job like a folder that could not be
+  listed: the CLI exits `1` and the manifests carry an unhashed entry for it,
+  so `verify` fails until its target is offloaded directly.
 - **Reports overwrote copied files when the source held `<name>_Reports`.**
   Re-offloading a previous destination replaced the shuttle's own manifest
   after certifying it. Reports now go to the next free `<name>_Reports-N` with
@@ -148,7 +176,8 @@ project uses [semantic versioning][semver].
 - **Report failures disappeared into a Verified verdict.** The GUI swallowed
   them and the CLI exited `0`. Failures are recorded on the job
   (`report_failures`), the status reads `Verified, reports failed`, the GUI
-  lists them on completion and the CLI exits `5`.
+  lists them on completion, together with the job's warnings in the same
+  dialog so neither hides the other, and the CLI exits `5`.
 - **A different card with the same folder layout replaced verified files.** A
   finished copy no longer replaces an existing file whose content differs: that
   file fails with the reason and the existing copy is kept. Identical content is
@@ -210,10 +239,12 @@ project uses [semantic versioning][semver].
   its budget unspent, and the failure closed the whole-file retry as well. A
   reader that is briefly off the bus now costs one attempt of the chunk's own
   budget, and the chunk resumes at its own offset.
-- **A cancel during a chunk's retry backoff waited the backoff out.** The wait
-  between chunk attempts was one uninterruptible sleep, so on a card failing
-  over a stretch a cancel or pause landed only after it. The wait is now taken
-  in short slices that check for both.
+- **A chunk's retry backoff now ends when the copy stops for any reason.** If
+  the write side failed (a full disk, say) while the reader was backing off,
+  the reader went on to further reads against the failing card with no wait
+  between them. It now ends its retry at once and the write failure is what the
+  job reports. A pause during the backoff also no longer holds up a job that is
+  already failing: the job finishes without waiting for Resume.
 - **Originals filed under a folder called `Proxy` were reported as belonging to
   another clip.** The classification read the folder name alone, so a card that
   happens to file camera originals there had every one of them treated as a
@@ -649,10 +680,10 @@ paperwork. Each fix has the reproduction that found it.
   folders left one file on disk and *both* rows reading VERIFIED, because each
   was verified as it landed, before the next overwrote it. Full verification
   passed them too. The collision is now detected against the scan, before a
-  byte moves, and the job refuses with both paths named. Paths compare through
-  `os.path.normcase`, so on Windows this also catches two names differing only
-  in case: distinct on the case-sensitive volume they came from, one file on
-  the volume they are going to.
+  byte moves, and the job refuses with both paths named. Names compare
+  casefolded and Unicode-normalized on every platform, since the destination's
+  case sensitivity is unknown: two names differing only in case are distinct on
+  the volume they came from, one file on APFS, exFAT or NTFS.
 - **One malformed clip aborted the whole offload.** `engine.run` called
   `probe()` with no guard, and `probe()` did not guard its own parsers, so a
   BRAW whose atom headers lied, or an ordinary clip whose audio stream ffprobe
