@@ -880,3 +880,14 @@ def test_the_same_media_at_two_different_times_is_two_uses(tmp_path: Path):
     (reference,) = timeline.read_references(cut)
 
     assert reference.uses == 2
+
+@pytest.mark.parametrize("url", [
+    "file://E:/Media/a.mov",
+    "file://e:/Media/a.mov",
+    "file://E|/Media/a.mov",
+])
+def test_a_drive_letter_in_the_authority_slot_is_not_a_unc_server(url: str):
+    got = timeline._url_to_path(url)
+    assert got is not None
+    assert got.as_posix().lower() == "e:/media/a.mov"
+    assert not got.as_posix().startswith("//")

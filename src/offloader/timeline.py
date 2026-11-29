@@ -272,6 +272,11 @@ def _url_to_path(url: str) -> Path | None:
             rest = text[2:]
             if rest.lower().startswith("localhost/"):
                 rest = rest[len("localhost"):]      # keeps the leading slash
+            elif re.match(r"^[A-Za-z][:|](?:/|$)", rest):
+                # file://E:/Media/a.mov puts the drive in the authority slot.
+                # It is a drive, not a server called "E:", so it must not take
+                # the UNC branch below.
+                return Path(rest[0] + ":" + rest[2:])
             elif not rest.startswith("/"):
                 # file://server/share/... is a UNC path; the pair is the point.
                 return Path("//" + rest) if rest else None
