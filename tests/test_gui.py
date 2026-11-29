@@ -20,12 +20,13 @@ from PySide6.QtCore import QDeadlineTimer, QEventLoop, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from offloader import engine  # noqa: E402
+from offloader.gui.preset_editor import PresetEditor  # noqa: E402
 from offloader.gui.preset_mode import PresetModePanel  # noqa: E402
 from offloader.gui.queue_view import QueuePanel  # noqa: E402
 from offloader.gui.simple_mode import SimpleModePanel  # noqa: E402
 from offloader.gui.widgets import DestinationList, SourceDropZone  # noqa: E402
 from offloader.gui.worker import JobState, QueueController  # noqa: E402
-from offloader.models import VerificationMode  # noqa: E402
+from offloader.models import Profile, VerificationMode  # noqa: E402
 from offloader.presets import Preset, PresetStore  # noqa: E402
 
 
@@ -178,6 +179,9 @@ def test_auto_naming_avoids_collisions(qapp, controller, source_tree, tmp_path):
 
     assert first.name == source_tree.name
     assert second.name != first.name
+    # Two entries for one card are still one job, and say so in the manifest.
+    assert first.identity == second.identity == source_tree.name
+    assert controller.enqueue(source_tree, preset, "Given").identity == "Given"
 
 
 def test_a_failing_job_surfaces_its_error(qapp, controller, source_tree, tmp_path):
@@ -291,6 +295,30 @@ def test_source_drop_zone_reports_its_path(qapp, tmp_path):
     assert zone.path == tmp_path / "A001"
 
 
+def test_simple_mode_offers_proxies_first_and_defaults_it_on(qapp, tmp_path):
+    panel = SimpleModePanel()
+    panel.set_source(tmp_path / "card")
+    panel.add_destination(tmp_path / "dest")
+
+    assert panel._proxies_first.isChecked()
+    assert panel.build_preset().proxies_first is True
+
+    panel._proxies_first.setChecked(False)
+    assert panel.build_preset().proxies_first is False
+
+
+def test_preset_editor_round_trips_proxies_first(qapp, tmp_path):
+    editor = PresetEditor(Preset(name="dailies", destinations=[tmp_path / "dest"]))
+    assert editor._proxies_first.isChecked(), "new presets should default it on"
+
+    editor._proxies_first.setChecked(False)
+    editor._accept()
+    assert editor.result_preset.proxies_first is False
+
+    # And an existing preset opens showing what it was saved with.
+    reopened = PresetEditor(editor.result_preset)
+    assert not reopened._proxies_first.isChecked()
+
 # ------------------------------------------------------------- the UI sweep
 
 
@@ -315,6 +343,55 @@ def test_the_preset_editor_round_trips_the_second_read(qapp):
     assert editor.result_preset.paranoid is False
 
 
+def test_simple_mode_offers_replace_existing_and_it_reaches_the_engine(qapp):
+    panel = SimpleModePanel()
+    assert panel.build_preset().replace_existing is False
+    assert panel.build_preset().to_options().replace_existing is False
+
+    panel._replace.setChecked(True)
+    assert panel.build_preset().to_options().replace_existing is True
+
+
+def test_the_preset_editor_round_trips_replace_existing(qapp):
+    from offloader.gui.preset_editor import PresetEditor
+
+    assert not PresetEditor(Preset(name="p"))._replace.isChecked()
+
+    editor = PresetEditor(Preset(name="Ingest", replace_existing=True))
+    assert editor._replace.isChecked()
+    assert "content differs" in editor._replace.toolTip()
+    assert "Off by default" in editor._replace.toolTip()
+
+    editor._replace.setChecked(False)
+    editor._accept()
+    assert editor.result_preset.replace_existing is False
+
+    editor = PresetEditor(Preset(name="Ingest"))
+    editor._replace.setChecked(True)
+    editor._accept()
+    assert editor.result_preset.to_options().replace_existing is True
+
+
+def test_the_refusal_names_the_checkbox_as_well_as_the_flag(qapp, tmp_path):
+    """An operator in the app was told to use a CLI flag it cannot pass."""
+    from offloader.gui.preset_editor import REPLACE_EXISTING_LABEL
+
+    relative = "DCIM/IMG_0001.CR3"
+    cards = {}
+    for name, data in (("cardA", b"A" * 2048), ("cardB", b"B" * 2048)):
+        path = tmp_path / name / relative
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        cards[name] = tmp_path / name
+    preset = Preset(name="p", destinations=[tmp_path / "dst"], thumbnail_count=0)
+
+    assert engine.run(cards["cardA"], preset.to_options()).final_status == "Verified"
+    second = engine.run(cards["cardB"], preset.to_options())
+    error = second.files[0].destinations[0].error
+    assert "--replace-existing" in error
+    assert REPLACE_EXISTING_LABEL in error
+
+
 def test_the_preset_editor_is_grouped_rather_than_one_flat_list(qapp):
     """Sixteen fields in a single column read as a wall. The sections are the
     difference between scanning for a setting and hunting for it."""
@@ -330,7 +407,9 @@ def test_the_preset_editor_is_grouped_rather_than_one_flat_list(qapp):
     # Regrouping a form is exactly the change that silently drops a field.
     for name in ("_name", "_color", "_destinations", "_algorithm",
                  "_verification", "_thumbnails", "_naming", "_excludes",
-                 "_logo", "_footer", "_preserve", "_skip", "_paranoid"):
+                 "_logo", "_footer", "_preserve", "_skip", "_proxies_first",
+                 "_replace",
+                 "_paranoid"):
         assert getattr(editor, name).parent() is not None, f"{name} is orphaned"
 
 
@@ -496,3 +575,16 @@ def test_enqueue_of_a_named_folder_never_queries_the_volume(
 
     assert item.name == source_tree.name
     assert calls == []
+
+
+def test_proxies_checkbox_is_disabled_under_the_data_profile(qapp, tmp_path):
+    panel = SimpleModePanel()
+    panel._profile.setCurrentIndex(panel._profile.findData(Profile.DATA.value))
+    assert not panel._proxies_first.isEnabled()
+    panel._profile.setCurrentIndex(panel._profile.findData(Profile.MEDIA.value))
+    assert panel._proxies_first.isEnabled()
+
+    editor = PresetEditor(Preset(name="d", profile=Profile.DATA))
+    assert not editor._proxies_first.isEnabled()
+    editor._profile.setCurrentIndex(editor._profile.findData(Profile.MEDIA.value))
+    assert editor._proxies_first.isEnabled()
