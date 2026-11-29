@@ -280,9 +280,13 @@ class FileControl(JobControl):
 
     def __init__(self, path: Path, poll: float = 0.5,
                  on_change: Callable[[str], None] | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 claim_on_run: bool = False) -> None:
         super().__init__()
         self.path = Path(path)
+        #: When set, `run` calls `claim` itself, after every refusal check has
+        #: passed, so a rejected job never writes to the control path.
+        self.claim_on_run = claim_on_run
         self.poll = max(0.05, poll)
         self._on_change = on_change
         self._state = self.RUN
@@ -361,7 +365,8 @@ class FileControl(JobControl):
 
     def guard(self, source_root: Path,
               selection: Iterable[Path] | None = None,
-              destinations: Iterable[Path] = ()) -> None:
+              destinations: Iterable[Path] = (),
+              protected_roots: Iterable[Path] = ()) -> None:
         """Refuse a control path that aliases data this job reads or writes.
 
         The job rewrites the control path (`claim`) and later promotes copies
@@ -377,6 +382,12 @@ class FileControl(JobControl):
             raise UnsafeControlFile(
                 f"control file {self.path} is inside the source {source_root}; "
                 "choose a path outside it")
+        for root in protected_roots:
+            real_root = Path(os.path.realpath(root))
+            if control == real_root or real_root in control.parents:
+                raise UnsafeControlFile(
+                    f"control file {self.path} is inside the search root "
+                    f"{root}; choose a path outside it")
         for media in selection or ():
             if control == Path(os.path.realpath(media)):
                 raise UnsafeControlFile(
@@ -1153,6 +1164,9 @@ def run(source_root: Path, options: OffloadOptions,
     if isinstance(control, FileControl):
         _assert_control_not_a_target(control, files, source_root, dest_roots,
                                      options.preserve_structure, relatives)
+        if control.claim_on_run:
+            # Last: every check above refuses before anything is written.
+            control.claim()
     counters = _Counters(job_bytes_total=sum(_size_or_zero(p) for p in files))
 
     # `files` stays the tree order the card is laid out in and remains the

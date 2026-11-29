@@ -865,3 +865,51 @@ def test_control_command_still_drives_a_real_control_file(
     assert _control_cli(str(path), "--cancel") == 0
 
     assert path.read_text(encoding="utf-8").strip() == "cancel"
+
+# ---------------------------------- nothing is written before every refusal
+
+def test_control_path_that_is_an_empty_destination_target_is_left_alone(
+    tmp_path: Path,
+):
+    """An existing zero-byte copy passes claim()'s own rule (empty is fine),
+    so claim() used to write `run` into it before the engine's target check
+    refused the job."""
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    target = dest / "clip.mov"
+    target.write_bytes(b"")
+
+    code = _offload_with_control(card, dest, target)
+
+    assert code != 0
+    assert target.read_bytes() == b""
+    assert (card / "clip.mov").read_bytes() == _CLIP
+
+
+def test_library_run_claims_only_after_every_check_has_passed(tmp_path: Path):
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    target = dest / "clip.mov"
+    target.write_bytes(b"")
+
+    with pytest.raises(engine.UnsafeControlFile):
+        engine.run(card, _options(tmp_path),
+                   control=engine.FileControl(target, claim_on_run=True))
+
+    assert target.read_bytes() == b""
+
+
+def test_guard_refuses_a_control_path_inside_a_search_root(tmp_path: Path):
+    library = tmp_path / "library"
+    library.mkdir()
+    cut = tmp_path / "cut.xml"
+    cut.write_text("x", encoding="utf-8")
+    control = engine.FileControl(library / "job.control")
+
+    with pytest.raises(engine.UnsafeControlFile, match="search root"):
+        control.guard(cut, [], [tmp_path / "dest"], [library])
+
+    control_outside = engine.FileControl(tmp_path / "job.control")
+    control_outside.guard(cut, [], [tmp_path / "dest"], [library])

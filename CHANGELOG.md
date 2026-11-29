@@ -258,6 +258,12 @@ project uses [semantic versioning][semver].
   directory, a file over 64 bytes or one holding anything but a control word
   is refused (exit 3), and a path no job created is refused (exit 2) rather
   than created.
+- **`--control-file` was written before the job was checked.** The CLI claimed
+  the control path (writing `run`) before the engine refused a path that was
+  one of the job's own copy targets, so an existing zero-byte good copy was
+  truncated by the very job that then refused. The engine now claims the file
+  itself, last, after every refusal check; a control path inside a timeline's
+  search roots is refused as well.
 
 ### Added
 

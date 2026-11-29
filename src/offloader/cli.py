@@ -529,16 +529,17 @@ def cmd_offload(args: argparse.Namespace) -> int:
             # this one, so start on a fresh line rather than overwriting it.
             print(f"\n[{state}] {args.control_file}", file=sys.stderr, flush=True)
 
-        control = engine.FileControl(args.control_file, on_change=announce)
-        # Validate before claim() writes anything: the path is user input and
-        # may alias a source clip or a good copy.
+        control = engine.FileControl(args.control_file, on_change=announce,
+                                     claim_on_run=True)
+        # The path is user input and may alias a source clip or a good copy.
+        # engine.run claims it only after every refusal check has passed.
         control.guard(
             source,
             [Path(e.source) for e in options.selection]
             if options.selection is not None else None,
             options.destinations,
+            args.search_roots if getattr(args, "timeline", None) else (),
         )
-        control.claim()
         if not args.quiet:
             print(f"pausable: offloader control \"{args.control_file}\" --pause",
                   file=sys.stderr)
