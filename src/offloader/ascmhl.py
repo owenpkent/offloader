@@ -336,49 +336,84 @@ def _indent_and_write(element: ET.Element, path: Path) -> None:
     path.write_bytes(payload)
 
 
-#: `ReplaceFileW` failures after which the replacement file is the only copy of
-#: the new content (the replaced file was removed or renamed away), so the
-#: temporary file must not be cleaned up.
-_KEEP_TEMPORARY_ERRORS = (1176, 1177)
+_ERROR_ACCESS_DENIED = 5
+#: `ReplaceFileW` could not move the replacement into place, and the file
+#: being replaced now sits at the backup name.
+_ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 = 1177
 _REPLACEFILE_IGNORE_ERRORS = 0x2 | 0x4  # MERGE_ERRORS | ACL_ERRORS
 
 
-def _replace_file_windows(temporary: Path, path: Path) -> None:
+def _replace_file_w(replaced: str, replacement: str, backup: str, flags: int) -> int:
+    """`ReplaceFileW`, returning 0 or the Win32 error code. Windows only."""
+    import ctypes
+    from ctypes import wintypes
+
+    function = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+    function.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                         wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID]
+    function.restype = wintypes.BOOL
+    if function(replaced, replacement, backup, flags, None, None):
+        return 0
+    return ctypes.get_last_error() or -1
+
+
+def _replace_file_windows(temporary: Path, path: Path) -> str | None:
     """Promote `temporary` over the existing `path` with `ReplaceFileW`.
 
     Unlike a rename it keeps the replaced file's access rules, attributes and
     creation time, so a reader granted access on the chain file itself keeps
     it. When the user may write the file but not change its permissions the
     first call is denied; it is then retried once, ignoring merge and ACL
-    errors, so the update still goes through (without the file's own rules).
+    errors, so the update still goes through, and the returned warning says
+    the file's own rules were not carried over.
+
+    A backup name is always given. Without one, a failure part-way
+    (`ERROR_UNABLE_TO_MOVE_REPLACEMENT`) leaves no chain at all; with one,
+    every documented failure leaves the old chain either under its own name
+    or under the backup name, from where it is put back here. Either way the
+    old chain is what is at `path` when this raises.
     """
     import ctypes
-    from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    function = kernel32.ReplaceFileW
-    function.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
-                         wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID]
-    function.restype = wintypes.BOOL
-    replaced = longpath.extended(path)
-    replacement = longpath.extended(temporary)
-    for flags in (0, _REPLACEFILE_IGNORE_ERRORS):
-        if function(replaced, replacement, None, flags, None, None):
-            return
-        error = ctypes.get_last_error()
-        if error != 5 or flags:  # ERROR_ACCESS_DENIED, first attempt only
-            raise ctypes.WinError(error)
+    backup = path.with_name(f"{path.name}.{secrets.token_hex(8)}.old")
+    names = (longpath.extended(path), longpath.extended(temporary),
+             longpath.extended(backup))
+    warning = None
+    error = _replace_file_w(*names, 0)
+    if error == _ERROR_ACCESS_DENIED:
+        error = _replace_file_w(*names, _REPLACEFILE_IGNORE_ERRORS)
+        warning = (
+            f"The access rules set on {path.name} itself could not be carried "
+            "over when it was updated (changing its permissions was denied); "
+            "it now has the rules its folder gives it.")
+    if error == _ERROR_UNABLE_TO_MOVE_REPLACEMENT_2:
+        try:
+            longpath.replace(backup, path)
+        except OSError as exc:
+            raise ChainUpdateError(
+                f"could not replace {path.name}, and the existing chain was "
+                f"left at {backup}: rename it back to {path.name}. The new "
+                f"generation was not recorded in it: {exc}") from exc
+    if error:
+        raise ctypes.WinError(error)
+    # The old chain, now that the new one is in place.
+    try:
+        longpath.unlink(backup)
+    except OSError:
+        pass
+    return warning
 
 
-def _promote(temporary: Path, path: Path) -> None:
-    """Put the finished temporary file at `path`."""
+def _promote(temporary: Path, path: Path) -> str | None:
+    """Put the finished temporary file at `path`. Returns a warning to pass
+    on, or None."""
     if os.name == "nt" and longpath.exists(path):
-        _replace_file_windows(temporary, path)
-    else:
-        longpath.replace(temporary, path)
+        return _replace_file_windows(temporary, path)
+    longpath.replace(temporary, path)
+    return None
 
 
-def _replace_atomically(element: ET.Element, path: Path) -> None:
+def _replace_atomically(element: ET.Element, path: Path) -> str | None:
     """Write `element` over `path` so a failure leaves the old file as it was.
 
     The bytes go to a uniquely named temporary file in the same folder, which
@@ -392,9 +427,10 @@ def _replace_atomically(element: ET.Element, path: Path) -> None:
     written. On Windows an existing chain is replaced with `ReplaceFileW`,
     which keeps its access rules. Every operation on the temporary file goes
     through `longpath`, since its name is longer than the chain's.
+
+    Returns a warning for the caller to pass on, or None.
     """
     temporary: Path | None = None
-    keep_temporary = False
     try:
         payload = _serialise(element)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -425,25 +461,13 @@ def _replace_atomically(element: ET.Element, path: Path) -> None:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        try:
-            _promote(temporary, path)
-        except OSError as exc:
-            # ReplaceFileW documents two failures (1176, 1177) after which
-            # the replaced file is gone or renamed and the temporary file
-            # holds the only copy of the new chain.
-            keep_temporary = getattr(exc, "winerror", None) in _KEEP_TEMPORARY_ERRORS
-            raise
+        return _promote(temporary, path)
     except OSError as exc:
-        if temporary is not None and not keep_temporary:
+        if temporary is not None:
             try:
                 longpath.unlink(temporary)
             except OSError:
                 pass
-        if keep_temporary:
-            raise ChainUpdateError(
-                f"could not replace {path.name}; the new chain was left at "
-                f"{temporary} and the new generation was not recorded in "
-                f"the chain: {exc}") from exc
         raise ChainUpdateError(
             f"could not write {path.name}, so the existing chain was kept "
             f"and the new generation was not recorded in it: {exc}") from exc
@@ -554,7 +578,9 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
         node = ET.SubElement(chain, "hashlist", {"sequencenr": sequence})
         ET.SubElement(node, "path").text = name
         ET.SubElement(node, "c4").text = c4
-    _replace_atomically(chain, target)
+    warning = _replace_atomically(chain, target)
+    if warning:
+        warnings.append(warning)
     return target, warnings
 
 

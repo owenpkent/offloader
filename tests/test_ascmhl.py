@@ -656,7 +656,7 @@ def test_the_chain_is_replaced_through_a_temporary_file(
 
     def spy(source, target):
         seen.append((Path(source), Path(target)))
-        real(source, target)
+        return real(source, target)
 
     monkeypatch.setattr(ascmhl, "_promote", spy)
     ascmhl.write_chain(destination)
@@ -1111,3 +1111,81 @@ def test_manifest_is_identical_to_the_reference_implementations(tmp_path: Path):
     assert mine.name == theirs.name
     assert normalise(mine.read_text(encoding="utf-8")) == \
         normalise(theirs.read_text(encoding="utf-8"))
+
+
+
+# ----------------------------------------- ReplaceFileW failure handling
+
+
+def _stand_in_for_replace_file(monkeypatch, behave):
+    """Run `behave(replaced, replacement, backup, flags, real)` in place of
+    the Win32 call, so a failure it documents can be staged."""
+    real = ascmhl._replace_file_w
+    calls = []
+
+    def fake(replaced, replacement, backup, flags):
+        calls.append(flags)
+        return behave(replaced, replacement, backup, flags, real)
+
+    monkeypatch.setattr(ascmhl, "_replace_file_w", fake)
+    return calls
+
+
+@pytest.mark.skipif(os.name != "nt", reason="ReplaceFileW is Windows only")
+def test_a_chain_whose_permissions_may_not_be_changed_is_still_updated(
+        tmp_path: Path, monkeypatch):
+    """An operator who may write the chain but not change its permissions is
+    refused the rule-keeping replace. The update goes through without the
+    file's own rules, and says so."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    calls = _stand_in_for_replace_file(
+        monkeypatch,
+        lambda replaced, replacement, backup, flags, real:
+            5 if flags == 0 else real(replaced, replacement, backup, flags))
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert calls == [0, 0x2 | 0x4]
+    directory = destination / "ascmhl"
+    assert manifest.name in (directory / "ascmhl_chain.xml").read_text("utf-8")
+    assert not job.report_failures
+    assert any("access rules" in warning for warning in job.warnings)
+    assert not [p.name for p in directory.iterdir()
+                if p.name.endswith((".tmp", ".old"))]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="ReplaceFileW is Windows only")
+@pytest.mark.parametrize("error", [1175, 1176, 1177])
+def test_a_replace_that_fails_part_way_leaves_the_old_chain_in_place(
+        tmp_path: Path, monkeypatch, error):
+    """The three failures `ReplaceFileW` documents. A backup name is always
+    given, so for 1175 and 1176 both files keep their names; for 1177 the old
+    chain has been moved to the backup name and is put back."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    before = chain.read_bytes()
+    before_names = sorted(p.name for p in directory.iterdir())
+
+    def behave(replaced, replacement, backup, flags, real):
+        if error == 1177:
+            os.replace(replaced, backup)
+        return error
+
+    _stand_in_for_replace_file(monkeypatch, behave)
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert chain.read_bytes() == before
+    assert sorted(p.name for p in directory.iterdir()) == sorted(
+        before_names + [manifest.name])
+    assert any("ASC MHL chain" in failure for failure in job.report_failures)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="ReplaceFileW is Windows only")
+def test_a_successful_replace_leaves_no_backup_of_the_old_chain(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 3)
+    names = sorted(p.name for p in (destination / "ascmhl").iterdir())
+    assert len(names) == 4
+    assert not [name for name in names if name.endswith((".tmp", ".old"))]

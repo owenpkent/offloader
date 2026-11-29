@@ -121,7 +121,9 @@ chain's permission bits are applied to the temporary file before any content
 is written; a new one gets the ordinary creation mode. On Windows an existing
 chain is replaced with `ReplaceFileW`, which keeps the access rules set on the
 file itself (when the user may write the chain but not change its permissions,
-the update still goes through, without those rules). Long paths are handled:
+the update still goes through, without those rules, and a job warning says
+so). The replace is always given a backup name, so each failure it documents
+leaves the old chain in place or puts it back. Long paths are handled:
 the temporary name is longer than the chain's, and it is opened through the
 extended-length form. A
 new generation's sequence number is above both the highest manifest on disk

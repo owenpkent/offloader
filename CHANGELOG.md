@@ -43,7 +43,7 @@ project uses [semantic versioning][semver].
   exists is opened or removed), so a failed write keeps the old one. An
   existing chain keeps its permission bits on POSIX (applied before any content
   is written) and its access rules on Windows (when the user may not change
-  permissions the update still goes through without them), and a chain path
+  permissions the update still goes through without them, with a warning), and a chain path
   close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a
   number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
   leaves the new generation unrecorded, which is a report failure: the job
