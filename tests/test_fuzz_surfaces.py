@@ -97,10 +97,14 @@ def test_every_hypothesis_test_is_claimed_by_a_surface():
 
 
 def test_every_fuzz_file_runs_in_the_soak_job():
-    """The soak job names its files, so a new one is otherwise left at the
-    quick-run budget forever."""
-    workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    """The nightly soak is the only place the deep budgets run. It runs the
+    whole suite; should it ever name files instead, a new fuzz module would
+    be left at the quick budget forever, so every one must then be named."""
+    workflow = (REPO / ".github" / "workflows" / "fuzz.yml").read_text(encoding="utf-8")
+    assert "schedule:" in workflow, "the soak must run on a schedule"
     soak = [line for line in workflow.splitlines() if re.search(r"pytest .*--fuzz", line)]
-    assert len(soak) == 1, "expected exactly one `pytest ... --fuzz` line in ci.yml"
+    assert len(soak) == 1, "expected exactly one `pytest ... --fuzz` line in fuzz.yml"
+    if "tests/" not in soak[0]:
+        return
     missing = [test_file for test_file in fuzz_files() if test_file not in soak[0]]
     assert not missing, f"not in the soak job's pytest line: {missing}"

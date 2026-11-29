@@ -32,6 +32,13 @@ runs. Each fix has the reproduction that found it.
 
 ### Changed
 
+- **The property-test soak runs nightly, on Linux and Windows.** It took
+  about 7 minutes on every pull request and ran on Linux only. `fuzz.yml`
+  now runs it on a schedule and on demand, keeps Hypothesis's database of
+  failing examples between runs, and opens or updates a `Fuzz failure: <os>`
+  issue with the reproduction when it fails. Pull requests still run every
+  property at the quick budget and replay the seed corpus.
+
 - **Full verification is the default.** The read-back is the only mode that
   proves what is on the destination device, and the default should be the one
   whose "Verified" means the most. Applies to the engine's options, new

@@ -68,7 +68,16 @@ that fuzz it, or a `gap` saying what is not fuzzed yet. A module that starts
 parsing card data, a manifest, a timeline or a state file comes with an entry
 in the same change: a new target, or an honest gap. `tests/test_fuzz_surfaces.py`
 fails on an unclassified module, a target that is not a `@given` test, a fuzz
-test no surface claims, or a fuzz file the CI soak job does not run.
+test no surface claims, or a soak workflow that no longer runs on a schedule.
+
+The soak (`pytest --fuzz`, about 3000 examples per property) is too slow for
+every pull request, so [`fuzz.yml`](.github/workflows/fuzz.yml) runs it
+nightly on Linux and Windows, and on demand with a chosen example count
+(`OFFLOADER_FUZZ_EXAMPLES` locally). Pull requests still run every property
+at 100 examples and replay the seed corpus. A nightly failure opens or
+updates a `Fuzz failure: <os>` issue with the falsifying examples and their
+`@reproduce_failure` lines; paste one above the failing test to replay it,
+then fix it as below.
 
 A target checks the answer, not just that nothing raised. Wrap the call in
 `fuzz_oracle.bounded` (documented exceptions only, a time and memory ceiling)

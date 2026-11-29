@@ -165,8 +165,11 @@ reference outputs for formats and checksums over tests that mirror the writer.
 See CONTRIBUTING for existing synthetic BRAW/BWF fixtures and failure helpers.
 
 CI configuration is in [ci.yml](.github/workflows/ci.yml): cross-platform
-tests, a Python minimum-version job, ffmpeg coverage, property-test soak, and
-wheel/sdist validation. A configured job is not evidence of a passing run.
+tests, a Python minimum-version job, ffmpeg coverage, and wheel/sdist
+validation. The property-test soak runs nightly and on demand in
+[fuzz.yml](.github/workflows/fuzz.yml) on Linux and Windows, and a failure
+opens or updates a `Fuzz failure: <os>` issue. A configured job is not
+evidence of a passing run.
 Report what was actually executed and any skips or environment limitations.
 
 ## Implementation, documentation, and releases

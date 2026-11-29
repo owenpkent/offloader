@@ -153,8 +153,13 @@ def pytest_configure(config):
         "ci", max_examples=100, deadline=None,
         suppress_health_check=[HealthCheck.too_slow],
     )
+    # The nightly job can ask for a different depth without a code change;
+    # `fuzz_oracle.scaled` budgets follow whatever this is. `print_blob`
+    # puts a `@reproduce_failure` line in the log, so a failure seen only in
+    # CI can be replayed locally from the issue it opens.
     settings.register_profile(
-        "fuzz", max_examples=3000, deadline=None,
+        "fuzz", max_examples=int(os.environ.get("OFFLOADER_FUZZ_EXAMPLES", "3000")),
+        deadline=None, print_blob=True,
         suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
     )
     settings.load_profile("fuzz" if config.getoption("--fuzz") else "ci")
