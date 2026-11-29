@@ -796,7 +796,10 @@ def test_a_plain_job_name_is_used_as_given_without_a_warning(tmp_path: Path):
     card = _card(tmp_path)
     job = engine.run(card, _options(tmp_path, job_name="Shoot [Day 1]"))
     assert job.name == "Shoot [Day 1]"
-    assert job.warnings == []
+    # Not `== []`: a platform that cannot evict the page cache (macOS) adds
+    # its own warning to every fully verified job.
+    assert not any("job name" in warning for warning in job.warnings), \
+        job.warnings
 
 
 def test_a_hostile_volume_label_becomes_one_folder_name(monkeypatch):
