@@ -12,12 +12,13 @@ import datetime as _dt
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pytest
 
-from offloader import ascmhl, cli, engine, verify
+from offloader import ascmhl, cli, engine, longpath, verify
 from offloader.hashers import c4_of_bytes, hash_file
 from offloader.models import VerificationMode
 
@@ -514,6 +515,27 @@ def test_replacing_the_chain_keeps_its_permission_bits(tmp_path: Path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_the_chain_mode_is_applied_before_any_content_is_written(
+        tmp_path: Path, monkeypatch):
+    """A 0600 chain must never exist as a readable copy under the default
+    mode: the temporary file is still empty when fchmod runs."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.chmod(0o600)
+    sizes = []
+    real = os.fchmod
+
+    def spy(fd, mode):
+        sizes.append(os.fstat(fd).st_size)
+        real(fd, mode)
+
+    monkeypatch.setattr(ascmhl.os, "fchmod", spy)
+    ascmhl.update_chain(destination)
+    assert sizes == [0]
+    assert stat.S_IMODE(chain.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_a_new_chain_gets_the_mode_the_umask_gives(tmp_path: Path):
     _jobs, destination = _write_generations(tmp_path, 1)
     chain = destination / "ascmhl" / "ascmhl_chain.xml"
@@ -526,15 +548,75 @@ def test_a_new_chain_gets_the_mode_the_umask_gives(tmp_path: Path):
     assert stat.S_IMODE(chain.stat().st_mode) == 0o644
 
 
+def _explicit_everyone_allow(path: Path, tmp_path: Path) -> bool:
+    """Whether `path` carries a non-inherited allow ACE for Everyone (WD).
+
+    Read from the SDDL that `icacls /save` writes, so it holds in any display
+    language: `(A;<flags>;<rights>;;;WD)`, with `ID` in the flags if inherited.
+    """
+    saved = tmp_path / "acl.txt"
+    subprocess.run(["icacls", str(path), "/save", str(saved)],
+                   check=True, capture_output=True)
+    text = saved.read_bytes().decode("utf-16")
+    return re.search(r"\(A;(?!\w*ID)\w*;\w+;;;WD\)", text) is not None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS access rules are Windows-only")
+def test_updating_the_chain_keeps_its_file_specific_access_rules(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    granted = subprocess.run(
+        ["icacls", str(chain), "/grant", "*S-1-1-0:(R)"],
+        capture_output=True, text=True)
+    if granted.returncode != 0:
+        pytest.skip(f"icacls failed: {granted.stdout} {granted.stderr}")
+    assert _explicit_everyone_allow(chain, tmp_path)
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert not [f for f in job.report_failures if "ASC MHL chain" in f]
+    assert _explicit_everyone_allow(chain, tmp_path)
+    names = [e.find(f"{{{ascmhl.DIRECTORY_NAMESPACE}}}path").text
+             for e in ET.parse(chain).getroot()]
+    assert len(names) == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Windows path limit")
+def test_a_chain_whose_temporary_name_passes_the_path_limit_is_updated(
+        tmp_path: Path):
+    """The temporary name adds 21 characters; with the chain at 241 the
+    temporary path is 262, past MAX_PATH even though the chain fits."""
+    chain_tail = len("/ascmhl/ascmhl_chain.xml")
+    wanted = 241 - chain_tail            # length of the destination folder
+    deep = tmp_path
+    while wanted - len(str(deep)) > 1:
+        step = min(90, wanted - len(str(deep)) - 1)
+        deep = deep / ("d" * step)
+    destination = deep
+    assert len(str(destination / "ascmhl" / "ascmhl_chain.xml")) == 241
+    source = tmp_path / "card"
+    source.mkdir()
+    (source / "a.mov").write_bytes(b"aaaa")
+    for _ in range(2):
+        job = engine.run(source, engine.OffloadOptions(
+            destinations=[destination], algorithm="xxh64",
+            verification=VerificationMode.FULL, thumbnail_count=0,
+            extra_probe=False, job_name="deep"))
+        ascmhl.write_manifest(job, destination, when=WHEN)
+        assert not [f for f in job.report_failures if "ASC MHL chain" in f]
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    root = ET.parse(longpath.extended(chain)).getroot()
+    assert [e.get("sequencenr") for e in root] == ["1", "2"]
+
+
 def _fail_replace(monkeypatch):
     import errno
-    import os
 
     def full(*_args, **_kwargs):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(ascmhl.os, "replace", full)
-    assert ascmhl.os is os
+    monkeypatch.setattr(ascmhl, "_promote", full)
 
 
 def test_a_failed_chain_write_keeps_the_old_chain_and_fails_the_report(
@@ -570,13 +652,13 @@ def test_the_chain_is_replaced_through_a_temporary_file(
         tmp_path: Path, monkeypatch):
     _jobs, destination = _write_generations(tmp_path, 1)
     seen = []
-    real = ascmhl.os.replace
+    real = ascmhl._promote
 
     def spy(source, target):
         seen.append((Path(source), Path(target)))
         real(source, target)
 
-    monkeypatch.setattr(ascmhl.os, "replace", spy)
+    monkeypatch.setattr(ascmhl, "_promote", spy)
     ascmhl.write_chain(destination)
     (source, target), = seen
     assert target.name == "ascmhl_chain.xml"

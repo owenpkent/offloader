@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from . import PRODUCT_NAME, __version__
+from . import PRODUCT_NAME, __version__, longpath
 from .hashers import ALGORITHMS, c4_of_bytes, get_algorithm, new_hasher
 from .models import Job
 from .util import xml_safe
@@ -336,6 +336,48 @@ def _indent_and_write(element: ET.Element, path: Path) -> None:
     path.write_bytes(payload)
 
 
+#: `ReplaceFileW` failures after which the replacement file is the only copy of
+#: the new content (the replaced file was removed or renamed away), so the
+#: temporary file must not be cleaned up.
+_KEEP_TEMPORARY_ERRORS = (1176, 1177)
+_REPLACEFILE_IGNORE_ERRORS = 0x2 | 0x4  # MERGE_ERRORS | ACL_ERRORS
+
+
+def _replace_file_windows(temporary: Path, path: Path) -> None:
+    """Promote `temporary` over the existing `path` with `ReplaceFileW`.
+
+    Unlike a rename it keeps the replaced file's access rules, attributes and
+    creation time, so a reader granted access on the chain file itself keeps
+    it. When the user may write the file but not change its permissions the
+    first call is denied; it is then retried once, ignoring merge and ACL
+    errors, so the update still goes through (without the file's own rules).
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    function = kernel32.ReplaceFileW
+    function.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                         wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID]
+    function.restype = wintypes.BOOL
+    replaced = longpath.extended(path)
+    replacement = longpath.extended(temporary)
+    for flags in (0, _REPLACEFILE_IGNORE_ERRORS):
+        if function(replaced, replacement, None, flags, None, None):
+            return
+        error = ctypes.get_last_error()
+        if error != 5 or flags:  # ERROR_ACCESS_DENIED, first attempt only
+            raise ctypes.WinError(error)
+
+
+def _promote(temporary: Path, path: Path) -> None:
+    """Put the finished temporary file at `path`."""
+    if os.name == "nt" and longpath.exists(path):
+        _replace_file_windows(temporary, path)
+    else:
+        longpath.replace(temporary, path)
+
+
 def _replace_atomically(element: ET.Element, path: Path) -> None:
     """Write `element` over `path` so a failure leaves the old file as it was.
 
@@ -345,10 +387,14 @@ def _replace_atomically(element: ET.Element, path: Path) -> None:
     link to one included, is ever opened, truncated or removed; only a
     temporary file this call created is unlinked. Its name does not match the
     manifest pattern. It is created with the ordinary mode (`mkstemp` would
-    make it owner-only, locking other users of a shared volume out), and an
-    existing chain's permission bits are carried over on POSIX.
+    make it owner-only, locking other users of a shared volume out). On POSIX
+    an existing chain's permission bits are applied before the first byte is
+    written. On Windows an existing chain is replaced with `ReplaceFileW`,
+    which keeps its access rules. Every operation on the temporary file goes
+    through `longpath`, since its name is longer than the chain's.
     """
     temporary: Path | None = None
+    keep_temporary = False
     try:
         payload = _serialise(element)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -359,7 +405,7 @@ def _replace_atomically(element: ET.Element, path: Path) -> None:
             candidate = path.with_name(
                 f"{path.name}.{secrets.token_hex(8)}.tmp")
             try:
-                descriptor = os.open(candidate, flags, 0o666)
+                descriptor = os.open(longpath.extended(candidate), flags, 0o666)
             except FileExistsError:
                 if attempt == 4:
                     raise
@@ -367,23 +413,37 @@ def _replace_atomically(element: ET.Element, path: Path) -> None:
             temporary = candidate
             break
         with os.fdopen(descriptor, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
             if os.name == "posix":
                 try:
                     mode = stat.S_IMODE(os.stat(path).st_mode)
                 except FileNotFoundError:
                     mode = None  # new history: keep the creation mode
                 if mode is not None:
+                    # Before any content, so a 0600 chain never exists as a
+                    # copy under the default mode.
                     os.fchmod(stream.fileno(), mode)
+            stream.write(payload)
+            stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        try:
+            _promote(temporary, path)
+        except OSError as exc:
+            # ReplaceFileW documents two failures (1176, 1177) after which
+            # the replaced file is gone or renamed and the temporary file
+            # holds the only copy of the new chain.
+            keep_temporary = getattr(exc, "winerror", None) in _KEEP_TEMPORARY_ERRORS
+            raise
     except OSError as exc:
-        if temporary is not None:
+        if temporary is not None and not keep_temporary:
             try:
-                os.unlink(temporary)
+                longpath.unlink(temporary)
             except OSError:
                 pass
+        if keep_temporary:
+            raise ChainUpdateError(
+                f"could not replace {path.name}; the new chain was left at "
+                f"{temporary} and the new generation was not recorded in "
+                f"the chain: {exc}") from exc
         raise ChainUpdateError(
             f"could not write {path.name}, so the existing chain was kept "
             f"and the new generation was not recorded in it: {exc}") from exc
