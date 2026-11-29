@@ -1592,6 +1592,8 @@ def test_the_macos_staging_file_takes_nothing_from_its_folder(
         (staging,) = directory.glob("*.tmp")
         at_creation.append((_macos_acl(staging),
                             stat.S_IMODE(os.fstat(descriptor).st_mode) & 0o077))
+        # Close-on-exec, like any descriptor `os.open` returns.
+        assert os.get_inheritable(descriptor) is False
         return real(existing, descriptor)
 
     monkeypatch.setattr(ascmhl, "_copy_access_list", spy)
@@ -1627,3 +1629,21 @@ def test_a_failed_lookup_of_the_staging_files_list_keeps_the_old_chain(
         before_names + [manifest.name])
     assert any("ASC MHL chain" in failure and "access list" in failure
                for failure in job.report_failures)
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_the_staging_descriptor_is_not_inherited_by_child_processes(
+        tmp_path: Path, existing):
+    """Whichever way the staging file is created on this platform, a helper
+    process started during the write must not inherit its descriptor and
+    hold the archive's volume busy afterwards."""
+    chain = tmp_path / "ascmhl_chain.xml"
+    if existing:
+        chain.write_bytes(b"<ascmhldirectory/>")
+    candidate = tmp_path / "ascmhl_chain.xml.0123456789abcdef.tmp"
+    descriptor = ascmhl._create_staging(candidate, chain if existing else None)
+    try:
+        assert os.get_inheritable(descriptor) is False
+    finally:
+        os.close(descriptor)
+        candidate.unlink()

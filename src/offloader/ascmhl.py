@@ -478,7 +478,8 @@ def _create_staging_windows(candidate: Path, chain: Path) -> int:
     finally:
         local_free(descriptor)
     try:
-        return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+        return msvcrt.open_osfhandle(
+            handle, os.O_WRONLY | os.O_BINARY | os.O_NOINHERIT)
     except BaseException:
         close_handle(handle)
         longpath.unlink(candidate)
@@ -713,12 +714,17 @@ def _create_uninherited_macos(candidate: Path, flags: int, mode: int) -> int:
         check(libc.filesec_set_property(security, _FILESEC_MODE,
                                         ctypes.byref(boxed_mode)))
         ctypes.set_errno(0)
-        descriptor = libc.openx_np(os.fsencode(candidate), flags, security)
+        # Close-on-exec, as `os.open` makes every descriptor: a helper
+        # launched while the chain is written must not inherit this one and
+        # keep a removable archive busy after the offload is over.
+        descriptor = libc.openx_np(os.fsencode(candidate),
+                                   flags | getattr(os, "O_CLOEXEC", 0), security)
         if descriptor < 0:
             code = ctypes.get_errno()
             # OSError picks FileExistsError for EEXIST, which the caller's
             # retry on a taken name relies on.
             raise OSError(code, os.strerror(code), str(candidate))
+        os.set_inheritable(descriptor, False)
         return descriptor
     finally:
         if security:
