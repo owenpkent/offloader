@@ -1647,3 +1647,32 @@ def test_the_staging_descriptor_is_not_inherited_by_child_processes(
     finally:
         os.close(descriptor)
         candidate.unlink()
+
+
+def test_a_descriptor_that_cannot_be_kept_from_children_is_closed_and_removed(
+        tmp_path: Path, monkeypatch):
+    """Setting the flag after the open can be refused on its own. The file
+    has been created by then and its descriptor handed to no one, so it is
+    closed and removed here: left open, it holds the archive's volume busy."""
+    import errno
+
+    def refused(_descriptor, _inheritable):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(ascmhl.os, "set_inheritable", refused)
+
+    # With the open flag there is nothing to set, so nothing to refuse.
+    candidate = tmp_path / "flagged.tmp"
+    descriptor = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    ascmhl._keep_from_children(descriptor, candidate, already=True)
+    os.fstat(descriptor)
+    os.close(descriptor)
+
+    candidate = tmp_path / "unflagged.tmp"
+    descriptor = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    with pytest.raises(PermissionError):
+        ascmhl._keep_from_children(descriptor, candidate, already=False)
+    with pytest.raises(OSError) as closed:
+        os.fstat(descriptor)
+    assert closed.value.errno == errno.EBADF
+    assert not candidate.exists()

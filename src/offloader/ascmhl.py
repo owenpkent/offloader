@@ -717,20 +717,42 @@ def _create_uninherited_macos(candidate: Path, flags: int, mode: int) -> int:
         # Close-on-exec, as `os.open` makes every descriptor: a helper
         # launched while the chain is written must not inherit this one and
         # keep a removable archive busy after the offload is over.
+        close_on_exec = getattr(os, "O_CLOEXEC", 0)
         descriptor = libc.openx_np(os.fsencode(candidate),
-                                   flags | getattr(os, "O_CLOEXEC", 0), security)
+                                   flags | close_on_exec, security)
         if descriptor < 0:
             code = ctypes.get_errno()
             # OSError picks FileExistsError for EEXIST, which the caller's
             # retry on a taken name relies on.
             raise OSError(code, os.strerror(code), str(candidate))
-        os.set_inheritable(descriptor, False)
+        _keep_from_children(descriptor, candidate, already=bool(close_on_exec))
         return descriptor
     finally:
         if security:
             libc.filesec_free(security)
         if acl:
             libc.acl_free(acl)
+
+
+def _keep_from_children(descriptor: int, candidate: Path, *, already: bool) -> None:
+    """Make sure a descriptor this module opened itself is not inherited.
+
+    The open flag does it where there is one (`already`), and then nothing
+    more is asked: setting it afterwards is a separate operation that can be
+    refused on its own. Without the flag it is set here, and if that fails
+    the file just created is closed and removed before the error goes up,
+    since the caller has not been handed the descriptor or the name yet and
+    could clean up neither. A descriptor left open would keep the archive's
+    volume busy until the process ends.
+    """
+    if already:
+        return
+    try:
+        os.set_inheritable(descriptor, False)
+    except BaseException:
+        os.close(descriptor)
+        longpath.unlink(candidate)
+        raise
 
 
 def _copy_access_list_macos(chain: Path, descriptor: int) -> None:
