@@ -13,6 +13,7 @@ from . import PRODUCT_NAME, __version__, engine, hashers, longpath, probe, retry
 from . import timeline as timeline_mod
 from .models import FileStatus, Job, Profile, VerificationMode
 from .reports import WRITERS, paperwork
+from .reports.csv_report import SafeWriter
 from .util import format_elapsed, format_size
 
 #: Filenames written inside "<name>_Reports/", matching the reference layout.
@@ -208,11 +209,14 @@ def _timeline_options(parser: argparse.ArgumentParser) -> None:
                         action="store_false", default=True,
                         help="do not let a proxy already on disk stand in for "
                              "a camera original the timeline references")
-    parser.add_argument("--layout", choices=("mirror", "flat"), default="mirror",
-                        help="'mirror' (default) keeps each file's path below "
-                             "its volume root, so where it came from stays "
-                             "visible and two same-named files cannot land on "
-                             "each other; 'flat' puts every file in one folder")
+    parser.add_argument("--layout", choices=("mirror", "flat"), default=None,
+                        help="'mirror' (default) recreates each file's full path "
+                             "starting with its volume (E:\\Media\\a.mov "
+                             "becomes E/Media/a.mov, \\\\server\\share\\a.mov "
+                             "becomes server/share/a.mov), so where it came "
+                             "from stays visible and same-named files cannot "
+                             "land on each other; 'flat' puts every file in "
+                             "one folder")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -239,7 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
                          choices=[m.value for m in VerificationMode],
                          help="verification depth (default: %(default)s)")
     offload.add_argument("--flat", action="store_true",
-                         help="do not recreate the source folder structure")
+                         help="do not recreate the source folder structure "
+                              "(with --timeline, the same as --layout flat)")
     offload.add_argument("--skip-existing", action="store_true",
                          help="skip files already present with a matching size")
     order = offload.add_mutually_exclusive_group()
@@ -441,7 +446,9 @@ def _write_resolution_csv(report: timeline_mod.Report, path: Path) -> None:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
+        # The same filtering the job CSV applies: a name with a lone surrogate
+        # must not abort the file partway through.
+        writer = SafeWriter(csv.writer(handle))
         writer.writerow(["file", "status", "uses", "timeline_path",
                          "location", "other_candidates", "note"])
         for r in report.resolutions:
@@ -457,6 +464,16 @@ def _write_resolution_csv(report: timeline_mod.Report, path: Path) -> None:
 def cmd_control(args: argparse.Namespace) -> int:
     """Read or set a running job's control file."""
     control = engine.FileControl(args.path)
+    if args.state is not None:
+        # Refuse before anything is written: PATH is user input, and a
+        # mistyped one can name a camera original or a good copy. Only a file
+        # some job created, which still looks like a control file, is replaced.
+        if not args.path.exists():
+            print(f"no control file at {args.path}: nothing to {args.state} "
+                  "(an offload run with --control-file creates it)",
+                  file=sys.stderr)
+            return EXIT_ERROR
+        control.assert_overwritable()
     if args.state is None:
         if not args.path.exists():
             print(f"no control file at {args.path}", file=sys.stderr)
@@ -497,9 +514,14 @@ def cmd_offload(args: argparse.Namespace) -> int:
     report: timeline_mod.Report | None = None
 
     if getattr(args, "timeline", None):
+        if args.flat and args.layout == "mirror":
+            print("--flat conflicts with --layout mirror; for a timeline, "
+                  "--flat means --layout flat", file=sys.stderr)
+            return EXIT_ERROR
+        flat = args.flat or args.layout == "flat"
         report = _resolve_timeline(args)
         _print_resolution(report, detail=True)
-        selection = timeline_mod.selection(report, flat=args.layout == "flat")
+        selection = timeline_mod.selection(report, flat=flat)
         if not selection:
             if report.incomplete:
                 print(f"\nnothing copyable, and {len(report.incomplete)} "
@@ -519,16 +541,17 @@ def cmd_offload(args: argparse.Namespace) -> int:
             # this one, so start on a fresh line rather than overwriting it.
             print(f"\n[{state}] {args.control_file}", file=sys.stderr, flush=True)
 
-        control = engine.FileControl(args.control_file, on_change=announce)
-        # Validate before claim() writes anything: the path is user input and
-        # may alias a source clip or a good copy.
+        control = engine.FileControl(args.control_file, on_change=announce,
+                                     claim_on_run=True)
+        # The path is user input and may alias a source clip or a good copy.
+        # engine.run claims it only after every refusal check has passed.
         control.guard(
             source,
             [Path(e.source) for e in options.selection]
             if options.selection is not None else None,
             options.destinations,
+            args.search_roots if getattr(args, "timeline", None) else (),
         )
-        control.claim()
         if not args.quiet:
             print(f"pausable: offloader control \"{args.control_file}\" --pause",
                   file=sys.stderr)
@@ -594,6 +617,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     from . import verify as verify_mod
 
     target = Path(args.path)
+    # A folder is a claim about that folder, so every entry must stay inside
+    # it: a manifest found there that lists files elsewhere cannot pass it.
+    # A manifest named directly is taken at its word.
+    confine_to = None if target.is_file() else target
     if target.is_file():
         manifests = [target]
     else:
@@ -614,7 +641,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     for manifest in manifests:
         try:
             reports.append(verify_mod.verify_manifest(
-                manifest, progress=progress, bypass_cache=not args.allow_cache))
+                manifest, progress=progress, bypass_cache=not args.allow_cache,
+                confine_to=confine_to))
         except Exception as exc:
             print(f"error: could not read {manifest}: {exc}", file=sys.stderr)
             worst = max(worst, 2)

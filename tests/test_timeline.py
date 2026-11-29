@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import csv
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -107,17 +107,67 @@ def test_differing_duplicates_are_ambiguous_and_nothing_is_chosen(library: Path)
     _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
     _write(library / "archival" / "88 Paralympics.mp4", b"the real footage" * 50)
 
-    wanted = Path(library, "archival", "88 Paralympics.mp4")
+    # The editor's path is on a volume that is not attached, so nothing says
+    # which of the two it was.
+    wanted = _elsewhere("88 Paralympics.mp4")
     report = timeline.resolve([_ref("88 Paralympics.mp4", wanted)], [library])
     (resolution,) = report.resolutions
 
     assert resolution.status is Status.AMBIGUOUS
     assert resolution.location is None, "must not choose between different files"
     assert len(resolution.alternatives) == 2
-    # The closest-path guess is offered, and labelled as a guess in the note.
-    assert resolution.alternatives[0] == wanted
     assert "different files share this name" in resolution.note
     assert report.unresolved == [resolution]
+
+
+def test_a_readable_timeline_path_that_is_one_of_the_candidates_is_present(
+        library: Path):
+    """The timeline's own path is the truth: several different files of this
+    name under the roots do not make a reference that points at one of them
+    ambiguous."""
+    _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
+    real = _write(library / "archival" / "88 Paralympics.mp4",
+                  b"the real footage" * 50)
+    _write(library / "other" / "88 Paralympics.mp4", b"a third file")
+
+    report = timeline.resolve([_ref("88 Paralympics.mp4", real)], [library])
+    (resolution,) = report.resolutions
+
+    assert resolution.status is Status.PRESENT
+    assert resolution.location == real
+    assert len(resolution.alternatives) == 2
+    assert report.gaps == []
+
+
+def test_a_readable_timeline_path_matching_no_candidate_is_a_gap(
+        library: Path, tmp_path: Path):
+    _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
+    _write(library / "other" / "88 Paralympics.mp4", b"a third file")
+    original = _write(tmp_path / "elsewhere" / "88 Paralympics.mp4",
+                      b"the real footage" * 50)
+
+    report = timeline.resolve([_ref("88 Paralympics.mp4", original)], [library])
+    (resolution,) = report.resolutions
+
+    assert resolution.status is Status.GAP
+    assert resolution.location == original
+    assert len(resolution.alternatives) == 2
+    assert "different file of this name" in resolution.note
+    assert report.differing == [resolution]
+
+
+def test_a_readable_timeline_path_matching_a_copy_by_content_is_present(
+        library: Path, tmp_path: Path):
+    """Not the same file, but the same bytes as one of several candidates."""
+    _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
+    copy = _write(library / "archival" / "88 Paralympics.mp4", b"real" * 50)
+    original = _write(tmp_path / "elsewhere" / "88 Paralympics.mp4", b"real" * 50)
+
+    report = timeline.resolve([_ref("88 Paralympics.mp4", original)], [library])
+    (resolution,) = report.resolutions
+
+    assert resolution.status is Status.PRESENT
+    assert resolution.location == copy
 
 
 def test_generated_reference_is_reported_not_dropped():
@@ -219,8 +269,9 @@ def test_mirror_layout_keeps_the_path_below_the_volume(library: Path,
     gap = _write(tmp_path / "elsewhere" / "deep" / "B002.mov", b"x")
     (entry,) = timeline.selection(
         timeline.resolve([_ref("B002.mov", gap)], [library]))
-    assert entry.relative == Path(*gap.parts[1:])
+    assert entry.relative == timeline.mirror_relative(gap)
     assert not entry.relative.is_absolute()
+    assert entry.relative.name == "B002.mov"
 
 
 def test_flat_layout_is_the_basename(library: Path, tmp_path: Path):
@@ -641,3 +692,202 @@ def test_cancelled_selection_lists_unreached_files_at_their_selected_paths(
     dest = tmp_path / "dest"
     unhashed = [row for row in job.manifest_rows(0) if row.checksum is None]
     assert [row.path for row in unhashed] == [dest / "volB" / "sound" / "B.wav"]
+
+
+@pytest.mark.parametrize("path, expected", [
+    (PureWindowsPath("E:/Media/a.mov"), "E/Media/a.mov"),
+    (PureWindowsPath("D:/Footage/A001/clip.mov"), "D/Footage/A001/clip.mov"),
+    (PureWindowsPath("e:/Footage/clip.mov"), "e/Footage/clip.mov"),
+    (PureWindowsPath("//server/share/Media/a.mov"), "server/share/Media/a.mov"),
+    (PureWindowsPath("//?/E:/Media/a.mov"), "E/Media/a.mov"),
+    (PureWindowsPath("//?/UNC/server/share/a.mov"), "server/share/a.mov"),
+    (PurePosixPath("/Volumes/Edit/Media/a.mov"), "Volumes/Edit/Media/a.mov"),
+    (PurePosixPath("/mnt/card/a.mov"), "mnt/card/a.mov"),
+])
+def test_mirror_layout_starts_with_the_volume(path, expected: str):
+    """Pure, so Windows and UNC forms are tested on every runner."""
+    assert timeline.mirror_relative(path).as_posix() == expected
+
+
+def test_same_path_on_two_drives_does_not_collide_in_the_mirror_layout():
+    first = timeline.mirror_relative(PureWindowsPath("D:/Footage/A001/clip.mov"))
+    second = timeline.mirror_relative(PureWindowsPath("E:/Footage/A001/clip.mov"))
+    assert first != second
+
+def test_an_absolute_target_is_normalized(tmp_path: Path):
+    spelled = Path(str(tmp_path) + os.sep + "Media" + os.sep + ".." + os.sep
+                   + "Archive" + os.sep + "a.mov")
+
+    got = timeline._anchored(spelled, tmp_path)
+
+    assert got == tmp_path / "Archive" / "a.mov"
+    assert ".." not in got.parts
+
+
+def test_resolve_normalizes_absolute_targets_without_a_timeline(
+        library: Path, tmp_path: Path):
+    spelled = Path(str(tmp_path) + os.sep + "x" + os.sep + ".." + os.sep
+                   + "elsewhere" + os.sep + "B002.mov")
+    _write(tmp_path / "elsewhere" / "B002.mov", b"needs copying")
+
+    report = timeline.resolve([_ref("B002.mov", spelled)], [library])
+    (entry,) = timeline.selection(report)
+
+    assert ".." not in entry.relative.parts
+    assert ".." not in report.resolutions[0].reference.target.parts
+
+
+@needs_otio
+def test_two_spellings_of_one_path_are_one_reference(tmp_path: Path):
+    path = _timeline_file(tmp_path,
+                          "file://localhost/X/media/../audio/A001_C001.mp4",
+                          "file://localhost/X/audio/A001_C001.mp4")
+
+    (reference,) = timeline.read_references(path)
+
+    assert reference.name == "A001_C001.mp4"
+    assert ".." not in reference.target.parts
+    assert reference.uses == 3
+
+def test_resolve_csv_survives_a_filename_with_a_lone_surrogate(tmp_path: Path):
+    """A name off a POSIX filesystem can carry lone surrogates; the strict
+    UTF-8 stream used to raise partway through the file."""
+    from offloader import cli
+    from offloader.timeline import Report, Resolution, Status
+
+    bad = "clip\udcff.mov"
+    reference = Reference(name=bad, target=Path("/x") / bad, uses=1)
+    report = Report(timeline=Path("cut.xml"), search_roots=[],
+                    resolutions=[Resolution(reference, Status.MISSING,
+                                            note=f"not at {bad}")])
+    out = tmp_path / "out" / "resolve.csv"
+
+    cli._write_resolution_csv(report, out)
+
+    rows = list(csv.reader(out.open(encoding="utf-8", newline="")))
+    assert len(rows) == 2
+    assert rows[1][0].startswith("clip") and rows[1][0].endswith(".mov")
+    assert rows[1][1] == "missing"
+
+def _gap_cut(tmp_path: Path, library: Path) -> tuple[Path, Path]:
+    gap = _write(tmp_path / "elsewhere" / "deep" / "260822_001.wav", b"gap bytes")
+    (library / "audio" / "260822_001.wav").unlink()
+    cut = _timeline_file(tmp_path, "file://localhost/X/A001_C001.mp4", gap.as_uri())
+    return cut, gap
+
+
+@needs_otio
+def test_flat_flag_means_flat_layout_for_a_timeline(tmp_path: Path, library: Path):
+    cut, _gap = _gap_cut(tmp_path, library)
+    dest = tmp_path / "dest"
+
+    code = cli.main(["offload", "--timeline", str(cut), "--flat",
+                     "--search-root", str(library), "--dest", str(dest),
+                     "--report", "csv", "--no-probe", "--quiet"])
+
+    assert code == 0
+    assert (dest / "260822_001.wav").read_bytes() == b"gap bytes"
+
+
+@needs_otio
+def test_flat_flag_conflicting_with_an_explicit_mirror_layout_is_refused(
+        tmp_path: Path, library: Path, capsys):
+    cut, _gap = _gap_cut(tmp_path, library)
+    dest = tmp_path / "dest"
+
+    code = cli.main(["offload", "--timeline", str(cut), "--flat",
+                     "--layout", "mirror",
+                     "--search-root", str(library), "--dest", str(dest),
+                     "--no-probe", "--quiet"])
+
+    assert code == cli.EXIT_ERROR
+    assert "conflicts" in capsys.readouterr().err
+    assert not dest.exists()
+
+
+@needs_otio
+def test_default_timeline_layout_is_still_mirror(tmp_path: Path, library: Path):
+    cut, gap = _gap_cut(tmp_path, library)
+    dest = tmp_path / "dest"
+
+    code = cli.main(["offload", "--timeline", str(cut),
+                     "--search-root", str(library), "--dest", str(dest),
+                     "--report", "csv", "--no-probe", "--quiet"])
+
+    assert code == 0
+    assert (dest / timeline.mirror_relative(gap)).read_bytes() == b"gap bytes"
+
+
+@needs_otio
+def test_control_file_inside_a_search_root_is_refused_before_it_is_written(
+        tmp_path: Path, library: Path, capsys):
+    cut, _gap = _gap_cut(tmp_path, library)
+    control = library / "job.control"
+
+    code = cli.main(["offload", "--timeline", str(cut),
+                     "--search-root", str(library),
+                     "--dest", str(tmp_path / "dest"),
+                     "--control-file", str(control), "--no-probe", "--quiet"])
+
+    assert code == cli.EXIT_REFUSED
+    assert not control.exists()
+    assert "search root" in capsys.readouterr().err
+
+def _stereo_cut(tmp_path: Path, url: str, starts: list[int]) -> Path:
+    """An OTIO timeline with one stereo effect placed at each of `starts`:
+    two audio tracks, each carrying a clip of the same media at each start."""
+    import opentimelineio as otio
+
+    rate = 24
+    tl = otio.schema.Timeline(name="cut")
+    for _channel in range(2):
+        track = otio.schema.Track(kind=otio.schema.TrackKind.Audio)
+        cursor = 0
+        for start in starts:
+            if start > cursor:
+                track.append(otio.schema.Gap(
+                    source_range=otio.opentime.TimeRange(
+                        otio.opentime.RationalTime(0, rate),
+                        otio.opentime.RationalTime(start - cursor, rate))))
+            track.append(otio.schema.Clip(
+                name="whoosh",
+                media_reference=otio.schema.ExternalReference(target_url=url),
+                source_range=otio.opentime.TimeRange(
+                    otio.opentime.RationalTime(0, rate),
+                    otio.opentime.RationalTime(10, rate))))
+            cursor = start + 10
+        tl.tracks.append(track)
+    path = tmp_path / "stereo.otio"
+    otio.adapters.write_to_file(tl, str(path))
+    return path
+
+
+@needs_otio
+def test_a_stereo_effect_placed_ten_times_is_ten_uses_not_twenty(tmp_path: Path):
+    url = (tmp_path / "sfx" / "whoosh.wav").as_uri()
+    cut = _stereo_cut(tmp_path, url, [i * 20 for i in range(10)])
+
+    (reference,) = timeline.read_references(cut)
+
+    assert reference.uses == 10
+
+
+@needs_otio
+def test_the_same_media_at_two_different_times_is_two_uses(tmp_path: Path):
+    url = (tmp_path / "sfx" / "whoosh.wav").as_uri()
+    cut = _stereo_cut(tmp_path, url, [0, 50])
+
+    (reference,) = timeline.read_references(cut)
+
+    assert reference.uses == 2
+
+@pytest.mark.parametrize("url", [
+    "file://E:/Media/a.mov",
+    "file://e:/Media/a.mov",
+    "file://E|/Media/a.mov",
+])
+def test_a_drive_letter_in_the_authority_slot_is_not_a_unc_server(url: str):
+    got = timeline._url_to_path(url)
+    assert got is not None
+    assert got.as_posix().lower() == "e:/media/a.mov"
+    assert not got.as_posix().startswith("//")
