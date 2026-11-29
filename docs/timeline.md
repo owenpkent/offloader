@@ -32,7 +32,7 @@ whole design.
 | `present` | A file of that name is under a search root (and, when the timeline's own path is readable, holds the same bytes) | no |
 | `substituted` | A camera original, satisfied by a proxy already here | no |
 | `gap` | Not here, but readable where the timeline says it is | **yes** |
-| `ambiguous` | Several files under the roots share the name and differ, or several different references share a name the roots hold only one file of | no, refuses |
+| `ambiguous` | The timeline's path is unreadable and several files under the roots share the name and differ, or several different references share a name the roots hold only one file of | no, refuses |
 | `missing` | Not here, and not where the timeline says either | no, cannot |
 | `offline` | The timeline names the clip but carries no path for it (an OTIO `MissingReference`, an FCP 7 `<file>` without `<pathurl>`) | no, cannot |
 | `unsupported` | A media reference this module does not resolve, such as an image sequence | no, cannot |
@@ -51,8 +51,11 @@ whole design.
    a name the drive already holds. Two limits apply:
    - When the timeline's own path is readable, it is the truth. The file under
      the root counts only if it holds the same bytes (size, then checksum);
-     otherwise the original is a `gap`, copied, and the other file is named in
-     the note and in a job warning.
+     otherwise the original is a `gap`, copied, and the other files are named
+     in the note and in a job warning. Same-named files never make a
+     readable timeline path `ambiguous`, however many differ: the original is in hand, so nothing has to be chosen. Several
+     different files sharing a name are `ambiguous` only when the timeline's
+     own path cannot be read.
    - Different references that share a basename (two different paths) must
      resolve to different files. When the roots hold only one file of that
      name and nothing shows which reference it is, every one of them is
@@ -196,11 +199,21 @@ Premiere and Resolve both export for interchange. The others work if installed;
 
 ## Layout at the destination
 
-`--layout mirror` (the default) keeps each file's path below its volume root,
-so `D:\ChairsDoc_backup\audio\boom\260828_001.wav` lands at
-`ChairsDoc_backup\audio\boom\260828_001.wav`. Longer than a flat folder, and
-worth it for two reasons: it records where each file came from, and two files
-of the same name from different trees cannot land on each other.
+`--layout mirror` (the default) recreates each file's full path, starting with
+its volume as a folder:
+
+| Timeline path | Lands at, below the destination |
+| --- | --- |
+| `D:\ChairsDoc_backup\audio\boom\260828_001.wav` | `D/ChairsDoc_backup/audio/boom/260828_001.wav` |
+| `\\server\share\Media\a.mov` | `server/share/Media/a.mov` |
+| `/Volumes/Edit/Media/a.mov` | `Volumes/Edit/Media/a.mov` |
+
+A drive letter becomes a folder named by the letter, a UNC root becomes
+`server/share`, and on POSIX the path below `/` is kept as it is, because a
+mount point is already part of it. Longer than a flat folder, and worth it for
+two reasons: it records where each file came from, and two files of the same
+name from different trees or volumes (`D:\Footage\A001\clip.mov` and
+`E:\Footage\A001\clip.mov`) cannot land on each other.
 
 `--layout flat` puts everything in one folder. If that would put two files on
 one path, the offload is refused before a byte moves, the same as for a card.

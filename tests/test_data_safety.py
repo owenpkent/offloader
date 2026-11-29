@@ -12,6 +12,9 @@ while producing it, belongs here.
 from __future__ import annotations
 
 import builtins
+import os
+import platform
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,7 @@ from offloader import engine, integrity, retry
 from offloader.models import FileStatus, VerificationMode
 
 PAYLOAD = b"IRREPLACEABLE FOOTAGE " * 5000
+WINDOWS = platform.system() == "Windows"
 
 
 def _options(tmp_path: Path, **overrides) -> engine.OffloadOptions:
@@ -77,6 +81,47 @@ def test_refuses_two_destinations_that_are_the_same_directory(tmp_path: Path):
             tmp_path, destinations=[tmp_path / "dest", tmp_path / "sub" / ".." / "dest"]))
 
 
+def test_a_sibling_destination_spelled_with_dotdot_is_copied(tmp_path: Path):
+    """`card/../backup` is the folder `backup` beside the card, not a folder
+    inside it."""
+    card = _card(tmp_path)
+    destination = card / ".." / "backup"
+    job = engine.run(card, _options(tmp_path, destinations=[destination]))
+    assert job.final_status == "Verified"
+    assert (tmp_path / "backup" / "A001_C001.mov").read_bytes() == PAYLOAD
+    assert (card / "A001_C001.mov").read_bytes() == PAYLOAD
+    assert not (card / "backup").exists()
+
+
+def test_a_sibling_destination_spelled_with_dotdot_passes_the_cli(
+        tmp_path: Path):
+    from offloader import cli
+
+    card = _card(tmp_path)
+    assert cli.main(["offload", "--source", str(card), "--dest",
+                     str(card / ".." / "backup"), "--no-probe", "--quiet",
+                     "--retries", "1"]) == 0
+    assert (tmp_path / "backup" / "A001_C001.mov").read_bytes() == PAYLOAD
+
+
+@pytest.mark.parametrize("spelling, message", [
+    (("card", "..", "card"), "source"),
+    (("card", "sub", ".."), "source"),
+    (("backup", "..", "card", "inner"), "inside the source"),
+])
+def test_the_source_spelled_with_dotdot_is_still_refused(
+        tmp_path: Path, spelling, message):
+    card = _card(tmp_path)
+    (card / "sub").mkdir()
+    (tmp_path / "backup").mkdir()
+    destination = tmp_path.joinpath(*spelling)
+    with pytest.raises(engine.UnsafeDestination, match=message):
+        engine.run(card, _options(tmp_path, destinations=[destination]))
+    assert (card / "A001_C001.mov").read_bytes() == PAYLOAD
+    assert _partials_under(card) == []
+    assert not (card / "inner").exists()
+
+
 def test_copy_fanout_refuses_to_write_over_its_own_source(tmp_path: Path):
     """Belt and braces beneath the destination check, since this is the exact
     operation that loses the data."""
@@ -84,6 +129,177 @@ def test_copy_fanout_refuses_to_write_over_its_own_source(tmp_path: Path):
     source = card / "A001_C001.mov"
     with pytest.raises(engine.UnsafeDestination, match="it is the source"):
         engine._copy_fanout(source, [source], "xxh3-64", lambda n: None)
+    assert source.read_bytes() == PAYLOAD
+
+
+def _link_directory(link: Path, target: Path) -> None:
+    """A directory junction on Windows, which needs no admin rights, and a
+    symlink elsewhere. Skips the test when neither can be made."""
+    if WINDOWS:
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            pytest.skip(f"could not create a junction: {made.stderr.strip()}")
+        return
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"could not create a symlink: {exc}")
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "case-probe"
+    probe.write_bytes(b"")
+    try:
+        return (directory / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def _resolve_as_typed(monkeypatch) -> None:
+    """Make path resolution keep the typed case and see through nothing.
+
+    That is what POSIX `realpath` does on a case-insensitive volume
+    (`/Volumes/a001` stays `/Volumes/a001` though the folder is `A001`), and
+    what every platform's does across a bind mount or a substituted drive.
+    It lets the identity checks be proven on a machine whose own resolve
+    happens to normalize case.
+    """
+    monkeypatch.setattr(os.path, "realpath",
+                        lambda path, *args, **kwargs: os.path.abspath(path))
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    info = os.stat(path)
+    return info.st_dev, info.st_ino
+
+
+def _partials_under(root: Path) -> list[Path]:
+    return [p for p in root.rglob("*") if p.name.endswith(engine.PARTIAL_SUFFIX)]
+
+
+@pytest.mark.parametrize("relative", ["CARD", "CARD/backup"])
+def test_a_case_variant_of_the_source_is_refused_as_a_destination(
+        tmp_path: Path, relative):
+    """`--source /Volumes/A001 --dest /Volumes/a001` on APFS: resolve kept
+    the typed case, so the equality checks passed, each staging file was
+    written beside its clip and the existing-file check, finding identical
+    content, replaced the clip with its own copy. Everything read Verified
+    and nothing existed off the card.
+
+    Runs wherever the temporary filesystem is case-insensitive. On Windows it
+    passed before the identity checks too, since `resolve` there returns the
+    on-disk case and `WindowsPath` compares case-insensitively; the test
+    below proves the identity check itself on any platform."""
+    card = _card(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("the temporary filesystem is case-sensitive")
+    clip = card / "A001_C001.mov"
+    before = _identity(clip)
+
+    with pytest.raises(engine.UnsafeDestination, match="source"):
+        engine.run(card, _options(tmp_path, destinations=[tmp_path / relative]))
+
+    assert clip.read_bytes() == PAYLOAD
+    assert _identity(clip) == before
+    assert _partials_under(card) == []
+
+
+@pytest.mark.parametrize("below", ["", "backup"])
+def test_an_alias_of_the_source_that_resolve_cannot_see_is_refused(
+        tmp_path: Path, monkeypatch, below):
+    """The same failure as the case-variant destination, by the same route:
+    a path to the source that `resolve` does not map back to it. Here it is
+    a link with resolution made blind to it, as it is to a bind mount or a
+    substituted drive, which reproduces the bug on a case-insensitive Windows
+    machine too."""
+    card = _card(tmp_path)
+    clip = card / "A001_C001.mov"
+    before = _identity(clip)
+    _link_directory(tmp_path / "alias", card)
+    destination = tmp_path / "alias" / below if below else tmp_path / "alias"
+    _resolve_as_typed(monkeypatch)
+
+    with pytest.raises(engine.UnsafeDestination, match="source"):
+        engine.run(card, _options(tmp_path, destinations=[destination]))
+
+    monkeypatch.undo()
+    assert clip.read_bytes() == PAYLOAD
+    assert _identity(clip) == before
+    assert _partials_under(card) == []
+
+
+def test_two_destinations_that_are_one_folder_by_identity_are_refused(
+        tmp_path: Path, monkeypatch):
+    """A bind mount or a substituted drive is one folder under two paths that
+    no resolve can see through. Both copies would be one file."""
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    _link_directory(tmp_path / "alias", dest)
+    _resolve_as_typed(monkeypatch)
+    with pytest.raises(engine.UnsafeDestination, match="same directory"):
+        engine.assert_safe_destinations(card, [dest, tmp_path / "alias"])
+    # Not yet existing below a shared folder: judged by that folder.
+    with pytest.raises(engine.UnsafeDestination, match="same directory"):
+        engine.assert_safe_destinations(
+            card, [dest / "A001", tmp_path / "alias" / "A001"])
+
+
+def test_two_destinations_that_are_one_folder_through_a_link_are_refused(
+        tmp_path: Path):
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    _link_directory(tmp_path / "alias", dest)
+    with pytest.raises(engine.UnsafeDestination, match="same directory"):
+        engine.run(card, _options(tmp_path, destinations=[dest, tmp_path / "alias"]))
+    assert list(dest.iterdir()) == []
+
+
+@pytest.mark.parametrize("verification", list(VerificationMode))
+@pytest.mark.parametrize("skip_existing", [False, True])
+def test_a_destination_folder_linked_into_the_source_is_never_written(
+        tmp_path: Path, verification, skip_existing):
+    """The destination root is fine, but `dst/Clips` is a junction (or
+    symlink) to `src/Clips`. The staging file was written inside the source
+    folder and then replaced the clip it was a copy of."""
+    card = tmp_path / "card"
+    (card / "Clips").mkdir(parents=True)
+    clip = card / "Clips" / "A001_C001.mov"
+    clip.write_bytes(PAYLOAD)
+    before = _identity(clip)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    _link_directory(dest / "Clips", card / "Clips")
+
+    job = engine.run(card, _options(tmp_path, verification=verification,
+                                    skip_existing=skip_existing))
+
+    assert clip.read_bytes() == PAYLOAD
+    assert _identity(clip) == before
+    assert _partials_under(card) == []
+    assert job.final_status == "Failed"
+    (entry,) = job.files
+    assert entry.status is FileStatus.FAILED
+    assert "source" in entry.destinations[0].error
+
+
+def test_copy_fanout_refuses_a_staging_file_promoted_over_its_source(
+        tmp_path: Path, monkeypatch):
+    """The last line of defence compared only the staging path with the
+    source, by resolved path. The final name is what promotion replaces, and
+    a resolve that keeps the typed case misses the alias altogether."""
+    card = _card(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("the temporary filesystem is case-sensitive")
+    source = card / "A001_C001.mov"
+    staging = tmp_path / "CARD" / ("A001_C001.mov" + engine.PARTIAL_SUFFIX)
+    _resolve_as_typed(monkeypatch)
+    with pytest.raises(engine.UnsafeDestination, match="it is the source"):
+        engine._copy_fanout(source, [staging], "xxh3-64", lambda n: None)
+    monkeypatch.undo()
+    assert not staging.exists()
     assert source.read_bytes() == PAYLOAD
 
 
@@ -447,3 +663,246 @@ def test_paranoid_says_so_when_it_could_not_drop_the_cache(tmp_path: Path,
 
     assert any("second read" in w and "memory" in w for w in job.warnings), \
         job.warnings
+
+
+# ------------------------------------------------------------ staging names
+
+
+def _tree(root: Path, files: dict[str, bytes]) -> Path:
+    for relative, data in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return root
+
+
+@pytest.mark.parametrize("preserve_structure", [True, False],
+                         ids=["structure", "flat"])
+@pytest.mark.parametrize("leftover", [
+    "B/x.mov.offloader-partial",
+    "B/x.mov.OFFLOADER-Partial",
+    # Scanned before the clip, so the old code promoted it first and the
+    # clip's staging file, when flattened, then truncated it.
+    "0/x.mov.offloader-partial",
+])
+def test_a_leftover_staging_file_on_the_card_is_reported_not_copied(
+        tmp_path: Path, capsys, preserve_structure, leftover):
+    """A shuttle drive re-offloaded after an interrupted run holds a staging
+    file. It used to be copied like any other file and given a final name
+    that a later file's staging name could equal, to be truncated or deleted
+    after it had been reported Verified."""
+    from offloader import cli
+
+    card = _tree(tmp_path / "card", {"A/x.mov": PAYLOAD,
+                                     leftover: b"half of somebody's clip"})
+    dest = tmp_path / "dest"
+    job = engine.run(card, _options(tmp_path,
+                                    preserve_structure=preserve_structure))
+
+    assert job.final_status == "Verified"
+    assert [entry.relative.as_posix() for entry in job.files] == ["A/x.mov"]
+    assert _partials_under(dest) == []
+    target = dest / ("A/x.mov" if preserve_structure else "x.mov")
+    assert target.read_bytes() == PAYLOAD
+    named = Path(leftover).name
+    assert any(named in w and "not copied" in w for w in job.warnings), job.warnings
+    rows = [Path(row.path).name for row in job.manifest_rows(0)]
+    assert rows == ["x.mov"]
+    # Every caller of scan sees the same list, the app's duplicate-card
+    # fingerprint among them.
+    assert engine.scan(card) == [entry.source for entry in job.files]
+    assert (card / leftover).read_bytes() == b"half of somebody's clip"
+
+    # And the CLI says so.
+    assert cli.main(["offload", "--source", str(card), "--dest",
+                     str(tmp_path / "dest2"), "--no-probe", "--quiet",
+                     "--retries", "1"]) == 0
+    assert named in capsys.readouterr().err
+
+
+def test_scan_reports_staging_files_it_leaves_out(tmp_path: Path):
+    card = _tree(tmp_path / "card", {"x.mov": b"1", "y.MOV.Offloader-Partial": b"2"})
+    staging: list[Path] = []
+    # Excludes do not bring them back: the rule is not a preference.
+    assert engine.scan(card, (), staging=staging) == [card / "x.mov"]
+    assert staging == [card / "y.MOV.Offloader-Partial"]
+
+
+@pytest.mark.parametrize("source_name, relative", [
+    ("z.mov", "z.mov.offloader-partial"),
+    ("y.mov.offloader-partial", "y.mov"),
+    ("y.mov.offloader-partial", "y.mov.offloader-partial"),
+])
+def test_a_selected_file_with_a_reserved_name_fails_instead_of_vanishing(
+        tmp_path: Path, source_name, relative):
+    """An explicitly selected file is never dropped silently. One whose source
+    or requested output name is a staging name fails at every destination, the
+    rest of the selection is copied, and the job cannot read Verified."""
+    from offloader import cli
+
+    lib = _tree(tmp_path / "lib", {"x.mov": PAYLOAD, source_name: b"zed"})
+    dests = [tmp_path / "dest", tmp_path / "dest2"]
+    selection = [
+        engine.SelectedFile(lib / "x.mov", Path("x.mov"), lib),
+        engine.SelectedFile(lib / source_name, Path(relative), lib),
+    ]
+    job = engine.run(lib, _options(tmp_path, selection=selection,
+                                   destinations=dests))
+
+    assert job.final_status not in ("Verified", "Copied")
+    good, refused = job.files
+    assert good.status is FileStatus.VERIFIED
+    for dest in dests:
+        assert (dest / "x.mov").read_bytes() == PAYLOAD
+    assert refused.status is FileStatus.FAILED
+    assert [d.status for d in refused.destinations] == [FileStatus.FAILED] * 2
+    assert all("reserved" in d.error for d in refused.destinations)
+    for dest in dests:
+        assert sorted(p.name for p in dest.rglob("*") if p.is_file()) == ["x.mov"]
+    # Listed in the manifest like any other failed file.
+    rows = job.manifest_rows(0)
+    assert [Path(r.path).name for r in rows
+            if Path(r.path).name == Path(relative).name]
+    assert cli.exit_code(job) == cli.EXIT_FAILED
+
+
+def test_a_rerun_clears_the_staging_file_a_killed_run_left(tmp_path: Path):
+    """A run killed mid-copy leaves `<name>.offloader-partial` behind. The
+    rerun stages over it and promotes, so the leftover is gone and nothing
+    with the suffix stays at the destination. This is safe only because no
+    source file with the suffix is ever copied, so nothing real can be there."""
+    card = _tree(tmp_path / "card", {"Clips/x.mov": PAYLOAD})
+    dest = _tree(tmp_path / "dest",
+                 {"Clips/x.mov.offloader-partial": b"half a clip"})
+
+    job = engine.run(card, _options(tmp_path))
+
+    assert job.final_status == "Verified"
+    assert (dest / "Clips" / "x.mov").read_bytes() == PAYLOAD
+    assert _partials_under(dest) == []
+
+
+# ---------------------------------------------------------------- job names
+
+
+HOSTILE_NAMES = ["../../X", "..\\..\\X", "a/b", "a:b", "X.", " X ", "..", "a\\b"]
+
+
+def _files_under(root: Path) -> set[Path]:
+    return {path for path in root.rglob("*") if path.is_file()}
+
+
+def _assert_reports_only_inside(tmp_path: Path, card: Path, dest: Path,
+                                before: set[Path]) -> list[Path]:
+    """Every file written lands in `dest`; returns the manifests there."""
+    written = _files_under(tmp_path) - before
+    outside = [p for p in written if not p.is_relative_to(dest)]
+    assert outside == []
+    assert not any(p.is_relative_to(card) for p in written)
+    manifests = sorted(dest.glob("*_Reports*/JobReport.mhl"))
+    assert len(manifests) == 1, sorted(written)
+    return manifests
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_a_job_name_never_writes_reports_outside_the_destination(
+        tmp_path: Path, name):
+    """`--name "..\\..\\X"` became `..\\..\\X_Reports`, joined onto each
+    destination, and the reports went two folders above it; `a:b` failed on
+    Windows. The engine now makes every job name one plain folder name."""
+    from offloader.reports import paperwork
+
+    base = tmp_path / "deep" / "er"
+    card = base / "card"
+    card.mkdir(parents=True)
+    (card / "A001_C001.mov").write_bytes(PAYLOAD)
+    dest = base / "dest"
+    before = _files_under(tmp_path)
+
+    job = engine.run(card, _options(tmp_path, destinations=[dest], job_name=name))
+    paperwork.write_reports(job, ["mhl", "csv", "html"])
+
+    assert job.report_failures == []
+    assert job.final_status == "Verified"
+    manifests = _assert_reports_only_inside(tmp_path, card, dest, before)
+    assert manifests[0].parent.parent == dest
+    assert manifests[0].parent.name == f"{job.name}_Reports"
+    assert any(repr(name) in w and repr(job.name) in w for w in job.warnings), \
+        job.warnings
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_the_cli_name_never_writes_reports_outside_the_destination(
+        tmp_path: Path, capsys, name):
+    from offloader import cli
+
+    base = tmp_path / "deep" / "er"
+    card = base / "card"
+    card.mkdir(parents=True)
+    (card / "A001_C001.mov").write_bytes(PAYLOAD)
+    dest = base / "dest"
+    before = _files_under(tmp_path)
+
+    code = cli.main(["offload", "--source", str(card), "--dest", str(dest),
+                     "--name", name, "--report", "mhl,csv,html", "--no-probe",
+                     "--quiet", "--retries", "1"])
+
+    assert code == 0, capsys.readouterr().err
+    (manifest,) = _assert_reports_only_inside(tmp_path, card, dest, before)
+    assert cli.main(["verify", str(manifest), "--quiet"]) == 0
+
+
+def test_a_plain_job_name_is_used_as_given_without_a_warning(tmp_path: Path):
+    card = _card(tmp_path)
+    job = engine.run(card, _options(tmp_path, job_name="Shoot [Day 1]"))
+    assert job.name == "Shoot [Day 1]"
+    # Not `== []`: a platform that cannot evict the page cache (macOS) adds
+    # its own warning to every fully verified job.
+    assert not any("job name" in warning for warning in job.warnings), \
+        job.warnings
+
+
+def test_a_hostile_volume_label_becomes_one_folder_name(monkeypatch):
+    """A card offloaded from its root is named by its volume label, which is
+    metadata off a removable device and nobody typed."""
+    monkeypatch.setattr(engine.volumes, "volume_label",
+                        lambda path: "..\\..\\EVIL:label/x.")
+    root = Path(Path.cwd().anchor)
+    assert root.name == ""
+    for use_stem in (True, False):
+        name, warning = engine._job_name(None, root, use_stem=use_stem)
+        assert warning is None
+        assert not any(c in name for c in '\\/:'), name
+        assert name not in (".", "..") and not name.endswith((".", " "))
+        assert Path(name).name == name
+
+
+# ------------------------------------------------------- the reports folder
+
+
+def test_the_reports_folder_skips_a_copied_folder_differing_in_composition(
+        tmp_path: Path):
+    """Chosen by `os.path.normcase`, which folds case on Windows only and
+    composition nowhere. `Cafe\u0301_Reports` copied off a card and a job
+    named `Caf\u00e9` are one folder on APFS, which normalizes, so the new
+    reports would land in the copied folder."""
+    card = _tree(tmp_path / "card", {
+        "Clips/C001.mov": PAYLOAD,
+        "Cafe\u0301_Reports/JobReport.mhl": b"<hashlist>the shuttle's</hashlist>",
+    })
+    job = engine.run(card, _options(tmp_path, job_name="Caf\u00e9"))
+    assert job.report_dir_name == "Caf\u00e9_Reports-2"
+    assert any("Caf\u00e9_Reports-2" in w for w in job.warnings), job.warnings
+
+
+def test_the_reports_folder_skips_a_copied_folder_differing_in_case_on_posix(
+        tmp_path: Path, monkeypatch):
+    """On POSIX `normcase` is a no-op, so a copied `a001_Reports/` and a job
+    named `A001` shared one folder on APFS. Simulated here by giving
+    `normcase` its POSIX behaviour."""
+    card = tmp_path / "card"
+    files = [card / "a001_Reports" / "JobReport.mhl", card / "Clips" / "C001.mov"]
+    monkeypatch.setattr(os.path, "normcase", lambda path: os.fspath(path))
+    chosen = engine.choose_report_folder("A001", files, card, [tmp_path / "dest"],
+                                         preserve_structure=True)
+    assert chosen == "A001_Reports-2"

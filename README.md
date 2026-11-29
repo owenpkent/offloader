@@ -169,7 +169,7 @@ restarting the file. A cancel keeps every finished file and discards the one in
 flight, which never had its real name.
 
 The file holds one word: `run`, `pause` or `cancel`. Deleting it releases the
-job. **Anything else is "no opinion" and leaves the job exactly as it is** —
+job. **Anything else is "no opinion" and leaves the job exactly as it is**:
 empty, garbled, half-written, or momentarily unreadable because another process
 has it open. That asymmetry is deliberate: inferring `cancel` from a damaged
 control file would let a stray byte stop an offload that is nine hours in, and
@@ -255,9 +255,11 @@ destination, including any that failed (recorded with no checksum when none
 could be taken), so a destination missing a clip fails here; every manifest
 under the folder is checked, earlier runs' included. An entry a failed run could
 not hash is reported as superseded, and stops failing, once a newer manifest for
-the same destination lists that file with a hash that still matches; a hashed
-entry is never superseded. See
+the same destination lists that file with a hash that still matches and the
+same source size and modification date; a hashed entry is never superseded. See
 [`docs/data-safety.md`](docs/data-safety.md#a-manifest-lists-what-did-not-arrive).
+Given a folder, an entry pointing outside it fails as `OUTSIDE` and is not read;
+name the manifest file to verify it wherever its paths point.
 `--allow-cache` skips the page-cache eviction: faster, and may verify memory
 rather than the device.
 
@@ -293,9 +295,13 @@ which is why it is opt-in. See
 - **PDF** — the parity target. Header summary, one banded row per clip with a
   four-frame contact sheet and metadata, then a full source/destination listing
   with per-file verdicts.
-- **CSV** — one row per source/destination pair, with checksums, media
+- **CSV**: one row per source/destination pair, with checksums, media
   metadata, the slate from whichever department wrote it (camera or sound), and
-  status. For spreadsheets and ingest scripts.
+  status. For spreadsheets and ingest scripts. A text cell that begins with
+  `=`, `+`, `-`, `@`, a tab or a carriage return (a filename off a card can)
+  is written with a leading apostrophe so a spreadsheet shows it as text
+  instead of running it as a formula; a script reading the CSV will see that
+  apostrophe. Numbers and the header row are unchanged.
 - **MHL** — Media Hash List 1.1, paths relative to the file's own directory so
   it travels with the media. Written per destination.
 - **ASC MHL** — the format the ASC publishes and ARRI recommends. A numbered
@@ -322,12 +328,12 @@ under a percent of the runtime.
 
 It also improves the contact sheet. Thumbnails for an original ffmpeg cannot
 decode are borrowed from the matching proxy, and the proxy is looked for at the
-destination before the source — so with the proxies already down, that read
+destination before the source, so with the proxies already down, that read
 comes off the destination disk instead of competing with the copy for the card.
 
 **This is ordering only.** The same files are copied either way, and the report
 is sorted back into tree order before it is written, so the paperwork is
-identical whichever way the job ran — a contact sheet that opened with the
+identical whichever way the job ran: a contact sheet that opened with the
 proxy folder and buried the clips would be a worse report bought with a faster
 transfer.
 
@@ -367,9 +373,12 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   summary grid exactly four rows, so on a card with no picture the `Video
   Files` cell becomes `Audio Files`. `Video Files: 0` is the one number on such
   a page that tells the reader nothing.
-- **Format reads as sound.** `WAVE · 48 kHz · 24-bit · 2 ch` instead of a
-  resolution and frame rate. A clip's audio line is left exactly as the
-  reference renders it, so picture reports still match ShotPut digit for digit.
+- **The format line has no picture in it.** A sound file's line shows its
+  container (`WAVE`) with no resolution, codec or frame rate, and
+  the audio detail (`LINEAR PCM   48 kHz   24-bit`) sits on the track line. A
+  clip's audio line is left exactly as the reference renders it, so picture
+  reports still match ShotPut digit for digit. See
+  [`docs/report-layout.md`](docs/report-layout.md).
 - **The slate comes off the iXML.** Scene, take, sound roll, the mixer's note,
   the circled-take flag and what each track was are read straight out of the
   `iXML` chunk, which ffprobe does not surface at all. The report reads
@@ -388,8 +397,8 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   the filmstrip glyph in place of the contact sheet.
 
 The CSV gains `Audio Codec`, `Audio Channels`, `Sample Rate (Hz)`, `Bit Depth`,
-`Recorder`, `Project`, `Track Names` and `Note` columns, blank for files that
-carry none of it. The existing `Reel`, `Scene`, `Take` and `Good Take` columns
+`Recorder`, `Project`, `Track Names` and `Note` columns, appended after `Companion Of` so existing
+columns keep their positions, and blank for files that carry none of it. The existing `Reel`, `Scene`, `Take` and `Good Take` columns
 are filled from whichever department wrote the slate: a sound roll lands in
 `Reel`, and a circled take reads as a good take, so one column means one thing
 whichever cart the card came off.
@@ -496,7 +505,7 @@ it leaves:
      alt="The preset editor, grouped into Preset, Copying and Reports" width="430">
 
 Both carry a **Copy proxies before the originals** checkbox, on by default. It
-changes only what moves first, never what is copied or how the report reads —
+changes only what moves first, never what is copied or how the report reads:
 see [Proxies first](#proxies-first).
 
 Down the left is the **drive panel**: every mounted volume with a capacity bar
@@ -542,7 +551,9 @@ The short version:
   by the engine, so the CLI, GUI and library callers cannot disagree about it.
 - Files are written under a `.offloader-partial` name and only moved into place
   once complete and verified. A failed or interrupted copy never damages what
-  was already there and never leaves a plausible-looking filename.
+  was already there and never leaves a plausible-looking filename. A source
+  file already named like that is a leftover, and is reported rather than
+  copied.
 - `--verify full` evicts each file from the page cache before reading it back,
   because a read straight after a write is otherwise served from memory and
   proves nothing about the device.
@@ -635,7 +646,7 @@ ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-1157 tests at 87% line coverage. They cover formatting against the reference's
+1582 tests at 87% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,

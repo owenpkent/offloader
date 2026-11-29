@@ -90,7 +90,9 @@ def write_mhl(job: Job, path: Path, *, destination_index: int = 0, **_options) -
     root = ET.Element("hashlist", {"version": _MHL_VERSION})
 
     info = ET.SubElement(root, "creatorinfo")
-    ET.SubElement(info, "name").text = _xml_safe(job.name)
+    # The job's own name, not the queue's `-2` variant of it: see
+    # `Job.recorded_name`.
+    ET.SubElement(info, "name").text = _xml_safe(job.recorded_name)
     ET.SubElement(info, "username").text = _xml_safe(_safe_user())
     ET.SubElement(info, "hostname").text = _xml_safe(platform.node())
     ET.SubElement(info, "tool", {"version": __version__}).text = PRODUCT_NAME
