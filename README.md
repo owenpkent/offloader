@@ -49,7 +49,7 @@ offloader info
 
 ## Quick start
 
-Offload a card to two destinations, verifying both off the platter:
+Offload a card to two destinations, reading both back to verify them:
 
 ```sh
 offloader offload \
@@ -177,7 +177,7 @@ lost its grade.
 
 The copy engine has never been camera-specific: it streams the source once,
 checksums it, writes N destinations in the same pass, evicts the page cache and
-reads each copy back off the platter. Everything that made this a *camera* tool
+reads each copy back. Everything that made this a *camera* tool
 — ffprobe metadata, contact-sheet thumbnails, the BRAW container check — sits in
 a layer above it.
 
