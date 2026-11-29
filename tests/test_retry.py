@@ -879,3 +879,24 @@ def test_cancel_interrupts_a_whole_file_retry_wait(tmp_path: Path, monkeypatch):
     assert elapsed < 10
     assert job.cancelled
     assert not (tmp_path / "dest" / "A001_C001.mov").exists()
+
+
+@pytest.mark.parametrize("delay, backoff", [
+    (float("inf"), 1.5),
+    (1e999, 1.5),
+    (2.0, float("inf")),
+    (1e300, 1e300),
+    (0.0, float("inf")),
+])
+def test_infinite_waits_are_capped(delay, backoff):
+    """`max(0.0, inf)` is inf, so `Infinity` or `1e999` in presets.json (and a
+    delay times backoff that overflows to inf) slipped past the cap and
+    `time.sleep(inf)` hung the transfer."""
+    policy = retry.RetryPolicy(attempts=6, delay=delay, backoff=backoff)
+    waits = [policy.wait_before(n) for n in range(1, 7)]
+    assert all(0.0 <= w <= retry._MAX_WAIT for w in waits), waits
+
+
+def test_a_nan_wait_is_treated_as_no_wait():
+    policy = retry.RetryPolicy(attempts=3, delay=float("nan"), backoff=float("nan"))
+    assert [policy.wait_before(n) for n in (1, 2, 3)] == [0.0, 0.0, 0.0]
