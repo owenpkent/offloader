@@ -42,6 +42,11 @@ project uses [semantic versioning][semver].
   are no longer copied; each is named in a job warning. An existing file at a
   staging name is never opened: the copy is staged under the next free
   staging name and the file is left alone, with a warning.
+- **A job name could put reports outside the destination.** `--name`, the
+  app's job name and the volume label were joined onto each destination as
+  `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere
+  and `a:b` failed on Windows. Every job name is now sanitized by the engine,
+  with a warning when a typed name had to change.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

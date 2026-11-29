@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import braw as braw_mod
-from . import companions, integrity, longpath, sysinfo, thumbs, volumes
+from . import companions, integrity, longpath, naming, sysinfo, thumbs, volumes
 from . import probe as probe_mod
 from . import retry as retry_mod
 from .hashers import get_algorithm, hash_file, new_hasher
@@ -1392,14 +1392,11 @@ def run(source_root: Path, options: OffloadOptions,
             options.proxies_first and options.profile.probes_media)
 
     host = sysinfo.collect()
+    # A selection names its job after the timeline it came from, and a
+    # timeline is a file: ".xml" in a report header helps nobody.
+    name, renamed = _job_name(options.job_name, source_root, use_stem=True)
     job = Job(
-        # A selection names its job after the timeline it came from, and a
-        # timeline is a file: ".xml" in a report header helps nobody. A card
-        # offloaded from its root has no folder name; its volume label is what
-        # the operator calls it.
-        name=(options.job_name
-              or (source_root.stem if source_root.is_file() else source_root.name)
-              or volumes.volume_label(source_root) or "Offload"),
+        name=name,
         source_root=source_root,
         destination_roots=dest_roots,
         verification=options.verification,
@@ -1414,6 +1411,8 @@ def run(source_root: Path, options: OffloadOptions,
         preserve_structure=options.preserve_structure,
         selection_relatives=dict(relatives or {}),
     )
+    if renamed:
+        job.warnings.append(renamed)
 
     for problem in scan_errors:
         counters.errors.append(problem.describe())
@@ -1891,6 +1890,38 @@ def _size_or_zero(path: Path) -> int:
     return _size_or_none(path) or 0
 
 
+def _job_name(given: str | None, source_root: Path, *,
+              use_stem: bool) -> tuple[str, str | None]:
+    """The job's name, safe to use as a folder name, and a warning when an
+    explicitly given name had to change.
+
+    The name becomes `<name>_Reports`, joined onto every destination root, so
+    it has to be one plain folder name whatever its origin. `--name` and the
+    app's job name are typed; the fallbacks are the source folder's name and
+    the volume label, which is untrusted removable-media metadata. Unsanitized,
+    `..\\..\\X` or `a/b` put the reports outside the destination, and `a:b`
+    or a trailing dot fails on Windows. Only the app's naming templates used
+    to go through `naming.sanitize`; every name does now.
+
+    `use_stem` names a job after a file source (a timeline) without its
+    extension. A card offloaded from its root has no folder name; its volume
+    label is what the operator calls it.
+    """
+    if given:
+        name = naming.sanitize(given)
+        if name == given:
+            return name, None
+        return name, (
+            f"the job name {given!r} cannot be used as a folder name as typed "
+            "(it holds a path separator or a character, or a leading or "
+            "trailing space or dot, that a destination may reject), so this "
+            f"job is named {name!r} and its reports are under that name")
+    fallback = ((source_root.stem if use_stem and source_root.is_file()
+                 else source_root.name)
+                or volumes.volume_label(source_root) or "Offload")
+    return naming.sanitize(fallback), None
+
+
 def choose_report_folder(name: str, files: Sequence[Path], source_root: Path,
                          dest_roots: Sequence[Path], preserve_structure: bool,
                          relatives: dict[Path, Path] | None = None) -> str:
@@ -2021,11 +2052,9 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
     algorithm = get_algorithm(options.algorithm)
     host = sysinfo.collect()
 
+    name, renamed = _job_name(options.job_name, source_root, use_stem=False)
     job = Job(
-        # A card offloaded from its root has no folder name; its volume
-        # label is what the operator calls it.
-        name=(options.job_name or source_root.name
-              or volumes.volume_label(source_root) or "Offload"),
+        name=name,
         source_root=source_root,
         destination_roots=[Path(d) for d in destination_roots] or [source_root],
         verification=options.verification,
@@ -2038,6 +2067,8 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         scan_errors=scan_errors,
         preserve_structure=options.preserve_structure,
     )
+    if renamed:
+        job.warnings.append(renamed)
     for link in links:
         scan_errors.append(ScanProblem(link, "not followed", link=True))
         job.warnings.append(

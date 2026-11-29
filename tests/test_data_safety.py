@@ -748,3 +748,95 @@ def test_a_failed_copy_staged_under_another_name_leaves_the_staging_name_alone(
     assert job.final_status == "Failed"
     assert (dest / "x.mov.offloader-partial").read_bytes() == b"not ours"
     assert _partials_under(dest) == [dest / "x.mov.offloader-partial"]
+
+
+# ---------------------------------------------------------------- job names
+
+
+HOSTILE_NAMES = ["../../X", "..\\..\\X", "a/b", "a:b", "X.", " X ", "..", "a\\b"]
+
+
+def _files_under(root: Path) -> set[Path]:
+    return {path for path in root.rglob("*") if path.is_file()}
+
+
+def _assert_reports_only_inside(tmp_path: Path, card: Path, dest: Path,
+                                before: set[Path]) -> list[Path]:
+    """Every file written lands in `dest`; returns the manifests there."""
+    written = _files_under(tmp_path) - before
+    outside = [p for p in written if not p.is_relative_to(dest)]
+    assert outside == []
+    assert not any(p.is_relative_to(card) for p in written)
+    manifests = sorted(dest.glob("*_Reports*/JobReport.mhl"))
+    assert len(manifests) == 1, sorted(written)
+    return manifests
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_a_job_name_never_writes_reports_outside_the_destination(
+        tmp_path: Path, name):
+    """`--name "..\\..\\X"` became `..\\..\\X_Reports`, joined onto each
+    destination, and the reports went two folders above it; `a:b` failed on
+    Windows. The engine now makes every job name one plain folder name."""
+    from offloader.reports import paperwork
+
+    base = tmp_path / "deep" / "er"
+    card = base / "card"
+    card.mkdir(parents=True)
+    (card / "A001_C001.mov").write_bytes(PAYLOAD)
+    dest = base / "dest"
+    before = _files_under(tmp_path)
+
+    job = engine.run(card, _options(tmp_path, destinations=[dest], job_name=name))
+    paperwork.write_reports(job, ["mhl", "csv", "html"])
+
+    assert job.report_failures == []
+    assert job.final_status == "Verified"
+    manifests = _assert_reports_only_inside(tmp_path, card, dest, before)
+    assert manifests[0].parent.parent == dest
+    assert manifests[0].parent.name == f"{job.name}_Reports"
+    assert any(repr(name) in w and repr(job.name) in w for w in job.warnings), \
+        job.warnings
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_the_cli_name_never_writes_reports_outside_the_destination(
+        tmp_path: Path, capsys, name):
+    from offloader import cli
+
+    base = tmp_path / "deep" / "er"
+    card = base / "card"
+    card.mkdir(parents=True)
+    (card / "A001_C001.mov").write_bytes(PAYLOAD)
+    dest = base / "dest"
+    before = _files_under(tmp_path)
+
+    code = cli.main(["offload", "--source", str(card), "--dest", str(dest),
+                     "--name", name, "--report", "mhl,csv,html", "--no-probe",
+                     "--quiet", "--retries", "1"])
+
+    assert code == 0, capsys.readouterr().err
+    (manifest,) = _assert_reports_only_inside(tmp_path, card, dest, before)
+    assert cli.main(["verify", str(manifest), "--quiet"]) == 0
+
+
+def test_a_plain_job_name_is_used_as_given_without_a_warning(tmp_path: Path):
+    card = _card(tmp_path)
+    job = engine.run(card, _options(tmp_path, job_name="Shoot [Day 1]"))
+    assert job.name == "Shoot [Day 1]"
+    assert job.warnings == []
+
+
+def test_a_hostile_volume_label_becomes_one_folder_name(monkeypatch):
+    """A card offloaded from its root is named by its volume label, which is
+    metadata off a removable device and nobody typed."""
+    monkeypatch.setattr(engine.volumes, "volume_label",
+                        lambda path: "..\\..\\EVIL:label/x.")
+    root = Path(Path.cwd().anchor)
+    assert root.name == ""
+    for use_stem in (True, False):
+        name, warning = engine._job_name(None, root, use_stem=use_stem)
+        assert warning is None
+        assert not any(c in name for c in '\\/:'), name
+        assert name not in (".", "..") and not name.endswith((".", " "))
+        assert Path(name).name == name
