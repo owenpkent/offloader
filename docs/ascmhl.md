@@ -113,7 +113,8 @@ record, which would hand a manifest that was edited or bit-rotted a fresh,
 matching C4 and let a deleted one vanish from the chain.
 
 Where the chain and the disk disagree, the entry is kept and the job gets a
-warning, which reaches the terminal and the reports:
+warning, which the terminal prints and the app shows when the job ends (the
+PDF, HTML and CSV reports do not print job warnings):
 
 - a recorded generation's file is missing, or hashes to something other than
   its recorded C4: the chain no longer matches it;
