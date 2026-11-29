@@ -48,8 +48,10 @@ class VerificationMode(str, Enum):
     #: Hash the source while reading and hash the bytes as they are written.
     #: Catches corruption in transit but trusts the destination's own cache.
     SOURCE_ONLY = "source-only"
-    #: Re-open each destination file and hash it off the platter after the
-    #: copy completes. Slower, and the only mode that proves what's on disk.
+    #: Re-open each destination file and hash it again, with the page cache
+    #: evicted, after the copy completes. Slower, and the only mode that reads
+    #: the destination back (see docs/data-safety.md for what that cannot prove
+    #: past a drive or controller cache).
     FULL = "full"
 
     @property
