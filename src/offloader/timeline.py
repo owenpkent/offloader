@@ -285,6 +285,16 @@ def _url_to_path(url: str) -> Path | None:
     return Path(text)
 
 
+def _record_range(clip) -> tuple | None:
+    """Where a clip sits in its parent track, as a hashable key, or None."""
+    try:
+        span = clip.range_in_parent()
+        start, length = span.start_time, span.duration
+        return (start.value, start.rate, length.value, length.rate)
+    except Exception:                    # OTIO has no range for this clip
+        return None
+
+
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
 
 
@@ -372,16 +382,29 @@ def read_references(path: Path, adapter: str | None = None) -> list[Reference]:
     found: dict[tuple[str, str], dict] = {}
     generated = 0
 
+    #: Where the clip being read sits on the timeline, or None when OTIO does
+    #: not say. Set per clip so `add` can tell a second channel of one
+    #: placement from a second placement.
+    placement: list = [None]
+
     def add(kind: str, key: str, label: str, target: Path | None = None,
             url: str = "") -> None:
         slot = (kind, key)
         if slot not in found:
             order.append(slot)
             found[slot] = {"name": label, "target": target, "url": url,
-                           "kind": kind, "uses": 0}
+                           "kind": kind, "uses": 0, "placed": set()}
+        # FCP 7 writes one clipitem per audio channel, so a stereo effect
+        # placed once is two clips on two tracks with the same media and the
+        # same record range. That is one placement.
+        if placement[0] is not None:
+            if placement[0] in found[slot]["placed"]:
+                return
+            found[slot]["placed"].add(placement[0])
         found[slot]["uses"] += 1
 
     for clip in timeline.find_clips():
+        placement[0] = _record_range(clip)
         media = clip.media_reference
         clip_name = (getattr(clip, "name", "") or "").strip()
         media_name = (getattr(media, "name", "") or "").strip()

@@ -832,3 +832,51 @@ def test_control_file_inside_a_search_root_is_refused_before_it_is_written(
     assert code == cli.EXIT_REFUSED
     assert not control.exists()
     assert "search root" in capsys.readouterr().err
+
+def _stereo_cut(tmp_path: Path, url: str, starts: list[int]) -> Path:
+    """An OTIO timeline with one stereo effect placed at each of `starts`:
+    two audio tracks, each carrying a clip of the same media at each start."""
+    import opentimelineio as otio
+
+    rate = 24
+    tl = otio.schema.Timeline(name="cut")
+    for _channel in range(2):
+        track = otio.schema.Track(kind=otio.schema.TrackKind.Audio)
+        cursor = 0
+        for start in starts:
+            if start > cursor:
+                track.append(otio.schema.Gap(
+                    source_range=otio.opentime.TimeRange(
+                        otio.opentime.RationalTime(0, rate),
+                        otio.opentime.RationalTime(start - cursor, rate))))
+            track.append(otio.schema.Clip(
+                name="whoosh",
+                media_reference=otio.schema.ExternalReference(target_url=url),
+                source_range=otio.opentime.TimeRange(
+                    otio.opentime.RationalTime(0, rate),
+                    otio.opentime.RationalTime(10, rate))))
+            cursor = start + 10
+        tl.tracks.append(track)
+    path = tmp_path / "stereo.otio"
+    otio.adapters.write_to_file(tl, str(path))
+    return path
+
+
+@needs_otio
+def test_a_stereo_effect_placed_ten_times_is_ten_uses_not_twenty(tmp_path: Path):
+    url = (tmp_path / "sfx" / "whoosh.wav").as_uri()
+    cut = _stereo_cut(tmp_path, url, [i * 20 for i in range(10)])
+
+    (reference,) = timeline.read_references(cut)
+
+    assert reference.uses == 10
+
+
+@needs_otio
+def test_the_same_media_at_two_different_times_is_two_uses(tmp_path: Path):
+    url = (tmp_path / "sfx" / "whoosh.wav").as_uri()
+    cut = _stereo_cut(tmp_path, url, [0, 50])
+
+    (reference,) = timeline.read_references(cut)
+
+    assert reference.uses == 2
