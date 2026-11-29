@@ -58,6 +58,10 @@ READ_AHEAD = 3
 PARTIAL_SUFFIX = ".offloader-partial"
 
 
+class _ReaderStopped(Exception):
+    """Raised inside the read-ahead thread when the copy stopped under it."""
+
+
 class JobCancelled(Exception):
     """Raised inside the copy loop when the caller cancels."""
 
@@ -372,13 +376,38 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
                 nonlocal stale
                 stale = True
 
+            def back_off(pause: float) -> None:
+                # Waited out in short slices so a pause, cancel, or the copy
+                # stopping for another reason is honoured during the backoff.
+                # A card failing over a stretch can spend several seconds per
+                # chunk here. If the consumer has already failed the job, end
+                # the retry rather than return: returning would send
+                # `retry.call` on to further reads against a failing card, each
+                # possibly a long device timeout, with no wait between them.
+                deadline = time.monotonic() + pause
+                while True:
+                    if stop.is_set():
+                        raise _ReaderStopped()
+                    if control is not None:
+                        # `checkpoint` blocks on the resume event, which does
+                        # not know about `stop`, so wait out a pause here.
+                        while control.paused and not stop.is_set():
+                            stop.wait(0.05)
+                        if stop.is_set():
+                            raise _ReaderStopped()
+                        control.checkpoint()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return
+                    stop.wait(min(0.1, remaining))
+
             while not stop.is_set():
                 if control is not None:
                     control.checkpoint()
                 try:
                     chunk, attempts = retry_mod.call(read_one, retry,
                                                      before_retry=recover,
-                                                     sleep=_sleeper(control))
+                                                     sleep=back_off)
                 except OSError as exc:
                     if retry.enabled and retry_mod.is_transient(exc):
                         raise retry_mod.Exhausted(
@@ -397,6 +426,10 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
                         break
                     except queue.Full:
                         continue
+        except _ReaderStopped:
+            # The consumer has already failed and is reporting its own error;
+            # a failure recorded here would only compete with it.
+            pass
         except BaseException as exc:      # re-raised on the calling thread
             failure.append(exc)
         finally:

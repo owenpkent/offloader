@@ -103,7 +103,7 @@ offloader verify D:\video\080426\A001
 | `--flat` | do not recreate the source folder structure |
 | `--skip-existing` | skip files already present at matching size |
 | `--paranoid` | read each source file twice and compare (offload only) |
-| `--retries N` | attempts per file on a transient read failure (default 3, 1 disables) |
+| `--retries N` | attempts on a transient error, for a failing read, a whole-file retry after a failed write, and a verify reread (default 3, 1 disables) |
 | `--retry-wait SECONDS` | pause before the first retry, backing off after (default 2) |
 | `--no-probe` | skip ffprobe metadata and thumbnails |
 | `--quiet` | suppress progress |
@@ -217,8 +217,9 @@ What Offloader does that robocopy cannot:
 
 - **Verification.** robocopy has no integrity checking (`/V` is verbose
   logging, not verification): it trusts the OS write path. Offloader checksums
-  every byte as it is read and, with `--verify full`, evicts the page cache and
-  reads each copy back off the platter. A flaky USB bridge or failing cable
+  every byte as it is read and, with `--verify full`, rereads each copy after
+  evicting the page cache (see [`docs/data-safety.md`](docs/data-safety.md) for
+  the limits). A flaky USB bridge or failing cable
   that corrupts data in transit passes robocopy and fails Offloader.
 - **Manifests.** CSV, MHL and ASC MHL are written beside every copy, so anyone
   can re-verify the tree months later without the source. robocopy leaves
@@ -244,8 +245,8 @@ recorded under "Not planned" in [`ROADMAP.md`](ROADMAP.md)):
 So the rule of thumb: replication or sync on trusted hardware, use robocopy. A
 one-way transfer of data you cannot get back, use Offloader. (Using robocopy
 *inside* Offloader as the copy loop was measured and rejected: it copies faster
-but emits no checksums, so the verified workflow it implies costs two extra
-passes over the data. See [`docs/performance.md`](docs/performance.md).)
+but emits no checksums, so the verified workflow it implies costs one extra
+read of the source compared with `--verify full`. See [`docs/performance.md`](docs/performance.md).)
 
 ## The desktop app
 
@@ -320,9 +321,10 @@ The short version:
   proves nothing about the device.
 - Empty files, and verifications that may have been served from cache, are
   reported as warnings rather than folded into a "Verified" verdict.
-- Reads that fail for a transient reason are retried, and a file that only
-  succeeded on a later attempt is reported — a card that needs retries today is
-  a card to stop using.
+- Reads that fail for a transient reason are retried at the failing chunk, so
+  one marginal sector costs a re-read of 8 MiB rather than of the whole clip.
+  A file that only succeeded on a later attempt is reported, because a card
+  that needs retries today is a card to stop using.
 - Destinations past Windows' 260-character limit use the extended-length path
   prefix. `offloader info` reports whether your machine needs it.
 
@@ -394,13 +396,13 @@ Full verification only when every present destination was hashed.
 
 ```sh
 pip install -e ".[dev]"
-pytest                      # 497 tests
+pytest                      # 501 tests
 pytest --fuzz               # same suite, 3000 examples per property (~2 min)
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-497 tests at 86% line coverage. They cover formatting against the reference's
+501 tests at 86% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
