@@ -135,7 +135,7 @@ def _summarize(job: Job, reports: list[Path]) -> None:
             print(f"    ! {failure}", file=sys.stderr)
     if job.scan_errors:
         print(file=sys.stderr)
-        print(f"  {len(job.scan_errors)} folder(s) could not be read, so "
+        print(f"  {len(job.scan_errors)} folder(s) were not read, so "
               "their files were not copied:", file=sys.stderr)
         for problem in job.scan_errors:
             print(f"    {problem.describe()}", file=sys.stderr)
@@ -176,8 +176,10 @@ def _common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                         help="extra filename pattern to skip (repeatable)")
     parser.add_argument("--retries", type=int, default=3, metavar="N",
-                        help="attempts per failing read when the error looks "
-                             "transient (default: %(default)s, 1 disables)")
+                        help="attempts when an error looks transient, for a "
+                             "failing read, a whole-file retry after a failed "
+                             "write, and a verify reread "
+                             "(default: %(default)s, 1 disables)")
     parser.add_argument("--retry-wait", type=float, default=2.0, metavar="SECONDS",
                         help="pause before the first retry, backing off after "
                              "(default: %(default)s)")
@@ -583,8 +585,12 @@ def cmd_report(args: argparse.Namespace) -> int:
         args.footer,
     )
     _summarize(job, reports)
-    if any(f.status is FileStatus.FAILED for f in job.files):
-        return 1
+    # The same "Failed" the summary and the reports print: a failed or
+    # missing destination file, a folder that could not be listed, or a
+    # skipped link. `report` re-reads rather than copies, so the other
+    # `offload` verdicts (Incomplete and so on) do not apply to it.
+    if job.copy_status == "Failed":
+        return EXIT_FAILED
     return EXIT_REPORTS_FAILED if job.report_failures else 0
 
 
