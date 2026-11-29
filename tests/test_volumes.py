@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from offloader import volumes
+
+# Drive letters and UNC shares only exist as path roots on Windows; elsewhere
+# `Path("E:\\")` is an ordinary relative name.
+windows_paths = pytest.mark.skipif(sys.platform != "win32",
+                                   reason="Windows path roots")
 
 
 def test_list_volumes_finds_the_system_drive():
@@ -105,6 +111,7 @@ def test_a_firmlinked_system_volume_is_not_a_card(tmp_path: Path, monkeypatch):
     assert not volumes.detect_camera_card(alias, "removable")
 
 
+@windows_paths
 def test_unc_share_root_is_named_without_a_volume_query(monkeypatch):
     calls: list = []
     monkeypatch.setattr(volumes, "volume_label",
@@ -114,6 +121,7 @@ def test_unc_share_root_is_named_without_a_volume_query(monkeypatch):
     assert calls == []
 
 
+@windows_paths
 def test_a_drive_root_is_named_by_its_volume_label(monkeypatch):
     monkeypatch.setattr(volumes, "volume_label", lambda path: "A003")
     assert volumes.default_source_name(Path("E:\\")) == "A003"
