@@ -62,7 +62,7 @@ offloader info
 
 ## Quick start
 
-Offload a card to two destinations, verifying both off the platter:
+Offload a card to two destinations, reading both back to verify them:
 
 ```sh
 offloader offload \
@@ -123,7 +123,7 @@ offloader verify D:\video\080426\A001
 | `--originals-first` | copy in plain tree order instead |
 | `--replace-existing` | let a copy replace an existing destination file whose content differs; by default that file is kept and the copy fails (offload only; in the app, *Replace existing files whose content differs* under Options) |
 | `--paranoid` | read each source file twice and compare (offload only) |
-| `--retries N` | attempts per failing read on a transient error (default 3, 1 disables) |
+| `--retries N` | attempts on a transient error, for a failing read, a whole-file retry after a failed write, and a verify reread (default 3, 1 disables) |
 | `--retry-wait SECONDS` | pause before the first retry, backing off after (default 2) |
 | `--no-probe` | skip ffprobe metadata and thumbnails |
 | `--quiet` | suppress progress |
@@ -395,7 +395,7 @@ whichever cart the card came off.
 
 The copy engine has never been camera-specific: it streams the source once,
 checksums it, writes N destinations in the same pass, evicts the page cache and
-reads each copy back off the platter. Everything that made this a *camera* tool
+reads each copy back. Everything that made this a *camera* tool
 — ffprobe metadata, contact-sheet thumbnails, the BRAW container check — sits in
 a layer above it.
 
@@ -436,8 +436,9 @@ What Offloader does that robocopy cannot:
 
 - **Verification.** robocopy has no integrity checking (`/V` is verbose
   logging, not verification): it trusts the OS write path. Offloader checksums
-  every byte as it is read and, with `--verify full`, evicts the page cache and
-  reads each copy back off the platter. A flaky USB bridge or failing cable
+  every byte as it is read and, with `--verify full`, rereads each copy after
+  evicting the page cache (see [`docs/data-safety.md`](docs/data-safety.md) for
+  the limits). A flaky USB bridge or failing cable
   that corrupts data in transit passes robocopy and fails Offloader.
 - **Manifests.** CSV, MHL and ASC MHL are written beside every copy, so anyone
   can re-verify the tree months later without the source. robocopy leaves
@@ -463,8 +464,8 @@ recorded under "Not planned" in [`ROADMAP.md`](ROADMAP.md)):
 So the rule of thumb: replication or sync on trusted hardware, use robocopy. A
 one-way transfer of data you cannot get back, use Offloader. (Using robocopy
 *inside* Offloader as the copy loop was measured and rejected: it copies faster
-but emits no checksums, so the verified workflow it implies costs two extra
-passes over the data. See [`docs/performance.md`](docs/performance.md).)
+but emits no checksums, so the verified workflow it implies costs one extra
+read of the source compared with `--verify full`. See [`docs/performance.md`](docs/performance.md).)
 
 ## The desktop app
 
@@ -623,13 +624,13 @@ Full verification only when every present destination was hashed.
 
 ```sh
 pip install -e ".[dev]"
-pytest                      # 851 tests, ~20s
+pytest                      # 871 tests, ~20s
 pytest --fuzz               # same suite, 3000 examples per property (~3 min)
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-851 tests at 89% line coverage. They cover formatting against the reference's
+871 tests at 89% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,

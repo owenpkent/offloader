@@ -221,6 +221,13 @@ Supersession runs one way only:
 - Only an entry with no hash can be superseded. A hashed entry is never
   answered by a later manifest, so a copy corrupted since an earlier run still
   fails on that run's manifest, whatever a later run recorded.
+- A folder marker (a source folder that could not be listed, or a skipped
+  link, recorded as one unhashed entry at the folder's path) is superseded by a
+  newer manifest for the same destination root when that manifest lists at
+  least one hashed file under the folder and every entry it lists under the
+  folder matched. Any unhashed, missing, mismatched or unreadable entry under
+  the folder keeps the marker failing: a rerun lists the files inside a folder,
+  never the folder itself, so exact-path matching could never clear it.
 - Only a hashed entry that matched can supersede. A later run that could not
   read the file lists it unhashed, and that entry fails on its own.
 - "Newer" is the manifest's own recorded time (MHL 1.1 `finishdate`, ASC MHL
@@ -280,7 +287,7 @@ folder used.
 | Corrupt config file | Treated as empty. Config must never stand between someone and their card. |
 | Two source files mapping to one destination path | Refused before a byte moves, naming both sources. See below. |
 | Metadata that will not parse | The file still copies and verifies; only its metadata is lost, and the job carries a warning. |
-| A directory symlink or junction in the source | Never entered, and each one skipped is named in a warning. A junction pointing at its own parent cannot loop, and an alias listed before its target (`A_alias -> Z_real`) can no longer claim the real folder: the real folder is always scanned under its real name. Cloud-storage placeholder folders are reparse points too but are real folders, so only links (name-surrogate reparse points) are skipped. |
+| A directory symlink or junction in the source | Never entered, and each one skipped is named in a warning. Nothing under it was copied, so it fails the job like a folder that could not be listed: the CLI exits `1` and each manifest gets an unhashed entry for it. A junction pointing at its own parent cannot loop, and an alias listed before its target (`A_alias -> Z_real`) can no longer claim the real folder: the real folder is always scanned under its real name. Cloud-storage placeholder folders are reparse points too but are real folders, so only links (name-surrogate reparse points) are skipped. |
 | A manifest whose digests are uppercase | Compared case-insensitively for hex formats, exactly for C4. Another tool's casing is not corruption. |
 | A filename XML or UTF-8 cannot carry | Filtered to U+FFFD in manifests and CSV, so one bad name cannot strand a delivery's paperwork. |
 | A malformed chunk in a broadcast WAV | The walk advances on every step and is bounded, so a truncated file cannot hang it; the payload is capped, so a corrupt size field is not an allocation. The file still copies and verifies. |
@@ -297,10 +304,12 @@ both would be reported `Verified` and the report would attest to a file that is
 no longer there.
 
 The collision is detected against the scan, before any byte moves, and the
-offload refuses with both source paths named. Paths are compared through
-`os.path.normcase`, so on Windows this also catches two names differing only in
-case: distinct on the case-sensitive volume they came from, one file on the
-volume they are going to.
+offload refuses with both source paths named. Paths are compared casefolded
+and Unicode-normalized (NFC) on every platform, because the destination's case
+sensitivity is unknown: two names differing only in case or composition are
+distinct on the volume they came from but one file on APFS, exFAT or NTFS.
+Refusing a flatten that would collide only on a case-insensitive volume is the
+safe direction.
 
 ## What is still not protected
 
@@ -322,26 +331,20 @@ known.
   a rerun (a false alarm, in the safe direction).
 - **Concurrent instances.** One app instance serialises its queue. Two instances
   pointed at the same destination are not coordinated.
-- **Case-only filename collisions on a case-insensitive destination, off
-  Windows.** The collision check compares with `os.path.normcase`, which folds
-  case on Windows and is the identity elsewhere. Copying on Linux or macOS from
-  a case-sensitive source onto a case-insensitive destination (an exFAT card,
-  an SMB share) is therefore the one arrangement where `Clip.mov` and
-  `clip.MOV` are still two files at the source and one at the destination.
-  Detecting it means asking the destination filesystem what it considers
-  distinct, which is not implemented.
-- **Duplicate detection for cards offloaded before this version.** The
-  fingerprint now includes the source's name as well as its listing, so entries
-  recorded earlier no longer match and their cards will not raise the
-  "already offloaded" warning. It fails in the safe direction, since a missing
-  warning is a wasted hour rather than lost footage, and each card re-records
-  correctly the next time it is pulled.
+- **Duplicate detection is a heuristic.** The fingerprint is the source's
+  folder name plus its file listing (paths and sizes, never contents), so a
+  reformatted card that lists identically still matches, and a drive root such
+  as `E:` has no name to add. An empty listing has no fingerprint and never
+  matches. Entries saved by earlier versions (listing only) are still matched,
+  and the history file is not rewritten. A missing warning costs an hour, not
+  footage.
 - **A source that changes while it is being read.** The checksum is of the
   bytes that were read, so a file modified mid-copy, or swapped between a
   retry's close and reopen, produces a destination that faithfully matches
   what was read rather than any one version of the source. The tool cannot
-  freeze the source; offload from media nothing else is writing to. (A swap
-  that changes the size is caught by the size check.)
+  freeze the source; offload from media nothing else is writing to. (In verified modes, a swap
+  that changes the size is caught by the size check; with `--verify none`
+  there is no such check.)
 
 ## Marginal media
 
@@ -393,7 +396,7 @@ Everything above compares the destination against the source's checksum. That
 checksum is computed from whatever the read returned, so a read that hands back
 wrong bytes *without raising* produces a destination which faithfully matches a
 corrupted source, and verifies clean at every level: file hashes, directory
-hashes, read-back off the platter, all of it. The copy is a perfect reproduction
+hashes, read-back after cache eviction, all of it. The copy is a perfect reproduction
 of something that was never on the card.
 
 Nothing detects that except reading the source again:
