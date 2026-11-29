@@ -1498,6 +1498,7 @@ def run(source_root: Path, options: OffloadOptions,
         scan_errors=scan_errors,
         preserve_structure=options.preserve_structure,
         selection_relatives=dict(relatives or {}),
+        scanned_files=len(files),
     )
     if renamed:
         job.warnings.append(renamed)
@@ -1735,6 +1736,8 @@ def run(source_root: Path, options: OffloadOptions,
                 # file is already in place and reported Verified.
                 evicted = _confirm_source(_src, result.source_checksum,
                                           options.algorithm, control)
+                if not evicted:
+                    job.cache_eviction_failed = True
                 if not evicted and not reread_noted:
                     reread_noted = True
                     job.warnings.append(
@@ -1813,7 +1816,10 @@ def run(source_root: Path, options: OffloadOptions,
                                        counters.job_bytes_total))
                     # Evict first, or the read-back is served from the page
                     # cache and verifies our own memory against itself.
-                    if not integrity.evict_from_cache(partial) and not evict_noted:
+                    evicted_ok = integrity.evict_from_cache(partial)
+                    if not evicted_ok:
+                        job.cache_eviction_failed = True
+                    if not evicted_ok and not evict_noted:
                         evict_noted = True
                         job.warnings.append(
                             "could not evict files from the page cache on this "
