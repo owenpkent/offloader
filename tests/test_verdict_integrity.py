@@ -1109,3 +1109,92 @@ def test_an_unreadable_earlier_generation_is_an_error_not_a_pass(
         verify.verify_manifest(_only_history(dest))
     assert cli.main(["verify", str(dest), "--quiet"]) == 2
     assert "earlier generation" in capsys.readouterr().err
+
+
+# ---------------- P1: a manifest under one folder cannot pass files elsewhere
+
+
+def _count_hashes(monkeypatch) -> list[str]:
+    hashed: list[str] = []
+    real = verify.hash_file
+    monkeypatch.setattr(verify, "hash_file",
+                        lambda path, *a, **k: (hashed.append(Path(path).name),
+                                               real(path, *a, **k))[1])
+    return hashed
+
+
+def test_a_manifest_found_under_one_folder_cannot_pass_files_outside_it(
+        tmp_path, monkeypatch, capsys):
+    """A manifest under D2 listing D1's files, by absolute path or by `..`,
+    made `verify D2` hash D1 and say VERIFIED about a folder it never read."""
+    d1, d2 = tmp_path / "D1", tmp_path / "D2"
+    d1.mkdir()
+    for name in ("C001.mov", "C002.mov"):
+        (d1 / name).write_bytes(os.urandom(3000))
+    manifest = _classic_manifest(
+        d2 / "A001_Reports" / "JobReport.mhl", SAME,
+        {str(d1 / "C001.mov"): hash_file(d1 / "C001.mov", "xxh3-64"),
+         "../../D1/C002.mov": hash_file(d1 / "C002.mov", "xxh3-64")})
+
+    hashed = _count_hashes(monkeypatch)
+    (report,) = verify.verify_tree(d2)
+    assert [(v.path.name, v.result) for v in report.failures] == [
+        ("C001.mov", verify.EntryResult.OUTSIDE),
+        ("C002.mov", verify.EntryResult.OUTSIDE)]
+    assert hashed == []
+    assert not report.unlisted
+
+    assert cli.main(["verify", str(d2), "--quiet"]) == 1
+    out = capsys.readouterr().out
+    assert "OUTSIDE" in out and "does not describe the folder being verified" in out
+
+    # Named directly, the manifest is taken at its word.
+    assert verify.verify_manifest(manifest).passed
+    assert cli.main(["verify", str(manifest), "--quiet"]) == 0
+
+
+def test_a_tree_verify_still_follows_the_reports_folders_own_dot_dot(tmp_path):
+    """The legitimate `..`: a classic manifest lives in `<name>_Reports/` and
+    its media one level up, all inside the folder being verified. Pointing
+    verify at the reports folder itself is now refused rather than passed."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    job = engine.run(card, _options(dest))
+    write_mhl(job, dest / "A001_Reports" / "JobReport.mhl")
+
+    (report,) = verify.verify_tree(dest)
+    assert report.passed, report.summary()
+    (inner,) = verify.verify_tree(dest / "A001_Reports")
+    assert [v.result for v in inner.failures] == [verify.EntryResult.OUTSIDE]
+
+
+@pytest.mark.parametrize("escape", ["relative", "absolute"])
+def test_an_ascmhl_path_must_stay_inside_its_history_root(
+        tmp_path, monkeypatch, capsys, escape):
+    """ASC MHL defines its paths relative to the folder holding `ascmhl/`. A
+    path escaping it was hashed wherever it pointed, so a history without
+    directory hashes passed on another folder's bytes. Refused even when the
+    manifest is named directly."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    job = engine.run(card, _options(dest, algorithm="xxh64"))
+    manifest = ascmhl.write_manifest(job, dest, directory_hashes=False)
+    elsewhere = tmp_path / "elsewhere" / "C001.mov"
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes((dest / "C001.mov").read_bytes())
+    pointed = "../elsewhere/C001.mov" if escape == "relative" else str(elsewhere)
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(manifest)
+    for node in tree.getroot().iter(f"{namespace}path"):
+        if node.text == "C001.mov":
+            node.text = pointed
+    tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+    hashed = _count_hashes(monkeypatch)
+    report = verify.verify_manifest(manifest)
+    assert [v.result for v in report.failures] == [verify.EntryResult.OUTSIDE]
+    assert "history's root" in report.failures[0].detail
+    assert hashed == []
+    assert cli.main(["verify", str(manifest), "--quiet"]) == 1
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
+    assert "OUTSIDE" in capsys.readouterr().out

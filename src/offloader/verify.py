@@ -50,6 +50,7 @@ class EntryResult(str, Enum):
     MISSING = "missing"         # the file is gone
     UNREADABLE = "unreadable"   # present but cannot be read
     NO_CHECKSUM = "no-checksum"  # the manifest recorded none
+    OUTSIDE = "outside"         # the entry points outside what is verified
 
 
 @dataclass
@@ -92,6 +93,8 @@ class FileVerdict:
             return f"UNREADABLE {self.path}  ({self.detail}){where}"
         if self.result is EntryResult.NO_CHECKSUM:
             return f"no hash   {self.path}{where}"
+        if self.result is EntryResult.OUTSIDE:
+            return f"OUTSIDE   {self.path}{where}\n            {self.detail}"
         return (f"MISMATCH  {self.path}{where}\n"
                 f"            expected {self.expected}\n"
                 f"            actual   {self.actual}")
@@ -328,6 +331,30 @@ def _entries(manifest: Path) -> Iterator[_Entry]:
                      _moment(node.findtext("lastmodificationdate")))
 
 
+def _as_opened(path: Path) -> str:
+    """The absolute path a read of `path` opens, normalised the way `longpath`
+    normalises it: lexically when a name in it is one Win32 would rewrite,
+    through `abspath` otherwise. So the containment check below judges the
+    file that would actually be read, `..` included."""
+    text = str(path)
+    if longpath.needs_literal(text):
+        return os.path.normpath(os.path.join(os.getcwd(), text))
+    return os.path.abspath(text)
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether `path` is `folder` or below it, by path rather than by link.
+
+    Lexical on purpose: a destination reached through a junction or a mapped
+    drive is still the folder the operator named, and following links would
+    call it outside. What this guards against is a manifest's own path text,
+    an absolute path or a run of `..`, pointing at another folder or drive.
+    """
+    target = os.path.normcase(_as_opened(path))
+    base = os.path.normcase(_as_opened(folder)).rstrip(os.sep)
+    return target == base or target.startswith(base + os.sep)
+
+
 def verify_manifest(
     manifest: Path,
     *,
@@ -335,6 +362,7 @@ def verify_manifest(
     bypass_cache: bool = True,
     find_unlisted: bool = True,
     check_directories: bool = True,
+    confine_to: Path | None = None,
 ) -> VerifyReport:
     """Re-hash everything an MHL describes and compare.
 
@@ -353,6 +381,14 @@ def verify_manifest(
     its history, so passing the newest one verifies the whole history: each
     path is judged by the latest generation that lists it, and each file is
     hashed once. Directory hashes stay the verified generation's own.
+
+    `confine_to` is the folder a tree verify was asked about. A classic entry
+    that resolves outside it fails as `OUTSIDE` and is never read: a manifest
+    found under one destination must not pass that destination on the
+    strength of files somewhere else. Verifying a manifest file directly
+    passes no folder, and its entries go wherever its paths say. An ASC MHL
+    entry is always confined to the history's own root, the folder holding
+    `ascmhl/`, because the format defines its paths as relative to it.
     """
     manifest = Path(manifest)
     entries = list(_entries(manifest))
@@ -362,14 +398,30 @@ def verify_manifest(
         # Appended after the manifest's own entries, so the algorithm below
         # is still this generation's whenever it hashed anything.
         entries += _earlier_generation_entries(manifest, entries)
-    report = VerifyReport(manifest=manifest,
-                          algorithm=next((e.algorithm for e in entries if e.algorithm),
-                                         "unknown"))
 
     # ASC MHL keeps its manifests in `ascmhl/` at the root of the managed data,
     # so the folder above is what the recorded paths are relative to.
     managed_root = manifest.parent.parent
-    listed = {e.path.resolve() for e in entries}
+    #: Entry index -> why it is not read at all.
+    outside: dict[int, str] = {}
+    for index, entry in enumerate(entries):
+        if parsed is not None and not _inside(entry.path, managed_root):
+            outside[index] = (f"outside the history's root {managed_root}: an "
+                              "ASC MHL path must stay inside the folder holding "
+                              f"{ASCMHL_DIRNAME}/")
+        elif confine_to is not None and not _inside(entry.path, confine_to):
+            outside[index] = (f"outside {confine_to}: this manifest does not "
+                              "describe the folder being verified; verify the "
+                              "folder it describes, or pass the manifest file "
+                              "itself")
+    report = VerifyReport(manifest=manifest,
+                          algorithm=next((e.algorithm for i, e in enumerate(entries)
+                                          if e.algorithm and i not in outside),
+                                         "unknown"))
+
+    # Only what will be read describes the root: an entry pointing at another
+    # drive would otherwise widen the unlisted scan to everything between.
+    listed = {e.path.resolve() for i, e in enumerate(entries) if i not in outside}
     report.root = (managed_root if parsed is not None
                    else _described_root(manifest, listed))
     report.recorded_at = _recorded_at(manifest)
@@ -427,6 +479,12 @@ def verify_manifest(
         if progress:
             progress(index, len(entries), path)
 
+        if index in outside:
+            report.verdicts.append(FileVerdict(path, EntryResult.OUTSIDE,
+                                               expected=expected,
+                                               detail=outside[index],
+                                               **as_recorded))
+            continue
         if algorithm_key is None or not expected:
             # Including a hash the manifest itself disowned would contradict the
             # writer, which left it out of the directory hashes for the same
@@ -1006,7 +1064,9 @@ def supersede(reports: list[VerifyReport]) -> None:
 
 
 def verify_tree(root: Path, **options) -> list[VerifyReport]:
-    """Verify every MHL found under `root`, with `supersede` applied."""
+    """Verify every MHL found under `root`, with `supersede` applied. Every
+    entry is confined to `root`; see `verify_manifest`."""
+    options.setdefault("confine_to", Path(root))
     reports = [verify_manifest(manifest, **options)
                for manifest in find_manifests(root)]
     supersede(reports)

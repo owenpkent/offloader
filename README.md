@@ -255,6 +255,8 @@ not hash is reported as superseded, and stops failing, once a newer manifest for
 the same destination lists that file with a hash that still matches and the
 same source size and modification date; a hashed entry is never superseded. See
 [`docs/data-safety.md`](docs/data-safety.md#a-manifest-lists-what-did-not-arrive).
+Given a folder, an entry pointing outside it fails as `OUTSIDE` and is not read;
+name the manifest file to verify it wherever its paths point.
 `--allow-cache` skips the page-cache eviction: faster, and may verify memory
 rather than the device.
 

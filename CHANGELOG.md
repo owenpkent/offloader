@@ -42,6 +42,11 @@ project uses [semantic versioning][semver].
   is now verified as one view: each path is judged by the latest generation
   that lists it, each file is hashed once, and an earlier generation that
   cannot be read is an error.
+- **`verify` on a folder could pass on files outside it.** A manifest under
+  `D2` listing `D1`'s files by absolute path or `..` made `verify D2` hash
+  `D1` and pass. Given a folder, an entry resolving outside it now fails as
+  `OUTSIDE` and is not read; a manifest named directly is unconfined. An ASC
+  MHL path must always stay inside its history's root.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

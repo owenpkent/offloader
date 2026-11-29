@@ -189,6 +189,30 @@ even when it sat inside destination 2, which then skipped its own: `verify` on
 destination 2 re-hashed destination 1's copy and passed while its own copy was
 corrupt.
 
+### A folder is verified only by what is inside it
+
+`verify D2` checks every manifest found under `D2`, and a manifest's paths
+were never confined: one listing `D1`'s files, by absolute path or a run of
+`..`, made `verify D2` hash `D1` and say VERIFIED about a folder it never read.
+When `verify` is given a folder, an entry that resolves outside that folder now
+fails as `OUTSIDE` and is not read, with the advice to verify the folder the
+manifest describes or to name the manifest file itself. The check is on the
+path as it would be opened (`..` resolved the way the long-path helpers
+resolve it), not through links, so a destination reached through a junction
+or a mapped drive still counts as itself.
+
+Naming a classic manifest file directly is unconfined: its entries go wherever
+its paths say, which is what an old manifest written to a separate report
+folder, or one carrying absolute paths, needs. An ASC MHL path is always
+confined to its history's root, the folder holding `ascmhl/`, file or folder,
+because the format defines its paths as relative to it.
+
+Nothing this tool writes is affected: a classic manifest always sits inside its
+own destination and lists `../` paths that stay there, and a `--report-dir`
+outside every destination receives no manifest. Pointing `verify` at a
+`<name>_Reports` folder itself, rather than the destination holding it, now
+fails as `OUTSIDE` instead of checking the media one level up.
+
 ### A manifest lists what did not arrive
 
 A manifest used to list only the files that copied. A clip that failed was
