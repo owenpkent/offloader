@@ -713,3 +713,38 @@ def test_same_path_on_two_drives_does_not_collide_in_the_mirror_layout():
     first = timeline.mirror_relative(PureWindowsPath("D:/Footage/A001/clip.mov"))
     second = timeline.mirror_relative(PureWindowsPath("E:/Footage/A001/clip.mov"))
     assert first != second
+
+def test_an_absolute_target_is_normalized(tmp_path: Path):
+    spelled = Path(str(tmp_path) + os.sep + "Media" + os.sep + ".." + os.sep
+                   + "Archive" + os.sep + "a.mov")
+
+    got = timeline._anchored(spelled, tmp_path)
+
+    assert got == tmp_path / "Archive" / "a.mov"
+    assert ".." not in got.parts
+
+
+def test_resolve_normalizes_absolute_targets_without_a_timeline(
+        library: Path, tmp_path: Path):
+    spelled = Path(str(tmp_path) + os.sep + "x" + os.sep + ".." + os.sep
+                   + "elsewhere" + os.sep + "B002.mov")
+    _write(tmp_path / "elsewhere" / "B002.mov", b"needs copying")
+
+    report = timeline.resolve([_ref("B002.mov", spelled)], [library])
+    (entry,) = timeline.selection(report)
+
+    assert ".." not in entry.relative.parts
+    assert ".." not in report.resolutions[0].reference.target.parts
+
+
+@needs_otio
+def test_two_spellings_of_one_path_are_one_reference(tmp_path: Path):
+    path = _timeline_file(tmp_path,
+                          "file://localhost/X/media/../audio/A001_C001.mp4",
+                          "file://localhost/X/audio/A001_C001.mp4")
+
+    (reference,) = timeline.read_references(path)
+
+    assert reference.name == "A001_C001.mp4"
+    assert ".." not in reference.target.parts
+    assert reference.uses == 3

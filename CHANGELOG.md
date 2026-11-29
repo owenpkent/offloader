@@ -277,6 +277,10 @@ project uses [semantic versioning][semver].
   (`E/Footage/A001/clip.mov`), a UNC root becomes `server/share/...`, and on
   POSIX the path below `/` is kept. Destinations from earlier runs of `--layout
   mirror` have one folder level fewer.
+- **Absolute timeline paths are normalized.** Only relative ones were, so
+  `file:///E:/Media/../Archive/a.mov` kept its `..` into the mirrored
+  destination path and the whole job was refused as escaping it, and one file
+  reached by two spellings counted as two references.
 
 ### Added
 

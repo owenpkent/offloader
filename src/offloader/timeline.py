@@ -310,7 +310,11 @@ def _anchored(target: Path, base: Path) -> Path:
     is not relative to anything here.
     """
     if target.anchor:
-        return target
+        # Absolute targets are normalized too: `E:/Media/../Archive/a.mov` is
+        # `E:/Archive/a.mov`, and left alone its `..` would escape the
+        # destination in the mirrored layout and make two spellings of one
+        # file count as two references.
+        return Path(os.path.normpath(target))
     return Path(os.path.normpath(base / target))
 
 
@@ -586,9 +590,10 @@ def resolve(references: Sequence[Reference], search_roots: Sequence[Path], *,
     base = Path(os.path.abspath(timeline)).parent if timeline else None
     prepared: list[Reference] = []
     for reference in references:
-        if (base is not None and reference.target is not None
-                and not reference.target.anchor):
-            reference = replace(reference, target=_anchored(reference.target, base))
+        if reference.target is not None and (
+                base is not None or reference.target.anchor):
+            reference = replace(
+                reference, target=_anchored(reference.target, base or Path()))
         prepared.append(reference)
 
     # How many *distinct* files the timeline asks for under each basename.
