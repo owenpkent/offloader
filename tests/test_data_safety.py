@@ -687,23 +687,42 @@ def test_scan_reports_staging_files_it_leaves_out(tmp_path: Path):
     assert staging == [card / "y.MOV.Offloader-Partial"]
 
 
-def test_a_selection_never_copies_a_staging_file(tmp_path: Path):
-    card = _tree(tmp_path / "lib", {"x.mov": PAYLOAD,
-                                    "y.mov.offloader-partial": b"leftover",
-                                    "z.mov": b"zed"})
-    dest = tmp_path / "dest"
+@pytest.mark.parametrize("source_name, relative", [
+    ("z.mov", "z.mov.offloader-partial"),
+    ("y.mov.offloader-partial", "y.mov"),
+    ("y.mov.offloader-partial", "y.mov.offloader-partial"),
+])
+def test_a_selected_file_with_a_reserved_name_fails_instead_of_vanishing(
+        tmp_path: Path, source_name, relative):
+    """An explicitly selected file is never dropped silently. One whose source
+    or requested output name is a staging name fails at every destination, the
+    rest of the selection is copied, and the job cannot read Verified."""
+    from offloader import cli
+
+    lib = _tree(tmp_path / "lib", {"x.mov": PAYLOAD, source_name: b"zed"})
+    dests = [tmp_path / "dest", tmp_path / "dest2"]
     selection = [
-        engine.SelectedFile(card / "x.mov", Path("x.mov"), card),
-        engine.SelectedFile(card / "y.mov.offloader-partial",
-                            Path("y.mov.offloader-partial"), card),
-        # A final name the selector chose that carries the suffix.
-        engine.SelectedFile(card / "z.mov", Path("z.mov.offloader-partial"), card),
+        engine.SelectedFile(lib / "x.mov", Path("x.mov"), lib),
+        engine.SelectedFile(lib / source_name, Path(relative), lib),
     ]
-    job = engine.run(card, _options(tmp_path, selection=selection))
-    assert job.final_status == "Verified"
-    assert [entry.source.name for entry in job.files] == ["x.mov"]
-    assert _partials_under(dest) == []
-    assert sum("not copied" in w for w in job.warnings) == 2, job.warnings
+    job = engine.run(lib, _options(tmp_path, selection=selection,
+                                   destinations=dests))
+
+    assert job.final_status not in ("Verified", "Copied")
+    good, refused = job.files
+    assert good.status is FileStatus.VERIFIED
+    for dest in dests:
+        assert (dest / "x.mov").read_bytes() == PAYLOAD
+    assert refused.status is FileStatus.FAILED
+    assert [d.status for d in refused.destinations] == [FileStatus.FAILED] * 2
+    assert all("reserved" in d.error for d in refused.destinations)
+    for dest in dests:
+        assert sorted(p.name for p in dest.rglob("*") if p.is_file()) == ["x.mov"]
+    # Listed in the manifest like any other failed file.
+    rows = job.manifest_rows(0)
+    assert [Path(r.path).name for r in rows
+            if Path(r.path).name == Path(relative).name]
+    assert cli.exit_code(job) == cli.EXIT_FAILED
 
 
 def test_a_rerun_clears_the_staging_file_a_killed_run_left(tmp_path: Path):

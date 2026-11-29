@@ -1317,18 +1317,24 @@ def run(source_root: Path, options: OffloadOptions,
     #: `is_staging_name`). Reported as warnings; not card content, so they
     #: neither fail the job nor get a manifest entry.
     staging: list[Path] = []
+    #: Selected files refused before any write because a name they would
+    #: carry is reserved for staging files. Source -> reason.
+    reserved: dict[Path, str] = {}
 
     if options.selection is not None:
         assert_selection_is_safe(options.selection, dest_roots)
-        selection = []
-        for entry in options.selection:
-            # The final name too: a selector chooses it, and it is the name
-            # that must never carry the suffix.
+        selection = list(options.selection)
+        for entry in selection:
+            # The final name too: a selector chose it, and it is the name that
+            # must never carry the suffix. An explicit choice is never dropped
+            # silently: the entry stays in the job and fails at every
+            # destination, through the same path as a refused folder.
             if (is_staging_name(Path(entry.source).name)
                     or is_staging_name(Path(entry.relative).name)):
-                staging.append(Path(entry.source))
-            else:
-                selection.append(entry)
+                reserved[Path(entry.source)] = (
+                    "not copied: the name is reserved for this tool's own "
+                    f"staging files ({PARTIAL_SUFFIX}), so nothing was written"
+                )
         files = [Path(entry.source) for entry in selection]
         seen = {os.path.normcase(str(p)) for p in files}
         if len(seen) != len(files):
@@ -1501,6 +1507,8 @@ def run(source_root: Path, options: OffloadOptions,
         # present at the destination.
         refusals = ([guard.refusal(target.parent) for target in targets]
                     if guard is not None else [])
+        if source in reserved:
+            refusals = [reserved[source]] * len(targets)
         if any(refusals):
             # The whole file, not just the refused destination: the fan-out
             # writes every destination in one pass, and the job is a
