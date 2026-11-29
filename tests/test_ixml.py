@@ -364,6 +364,7 @@ def test_a_count_past_one_day_has_no_timecode(tmp_path: Path):
 def test_a_wav_suffix_variant_is_read_by_probe(tmp_path: Path, monkeypatch):
     """REGRESSION. `.rf64` and `.wave` were not in probe.MEDIA_EXTENSIONS."""
     import json
+
     from offloader import probe
     assert ixml.WAV_SUFFIXES <= probe.MEDIA_EXTENSIONS
 
