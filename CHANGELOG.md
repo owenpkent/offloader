@@ -43,9 +43,10 @@ project uses [semantic versioning][semver].
   exists is opened or removed), so a failed write keeps the old one. The
   temporary file is given an existing chain's access before any content: its
   owner, group, access list and permission bits on POSIX, its access rules on
-  Windows. It is never wider than the chain, and the chain is readable by the
-  same people afterwards; where that cannot be reproduced the old chain is
-  kept. (On Windows, when the replace may not merge the rules, the update
+  Windows. It is never wider than the chain (on macOS it is created refusing
+  the entries its folder hands down), and the chain is readable by the
+  same people afterwards; where that cannot be reproduced, or an access list
+  cannot be read, the old chain is kept. (On Windows, when the replace may not merge the rules, the update
   still goes through with the copy of them made when it began, with a
   warning), and a chain path
   close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a

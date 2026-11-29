@@ -123,6 +123,10 @@ rules on Windows. Permission bits alone do not say who can read a file, so
 copying only those would change the chain's readers whenever the new file's
 group or its folder's defaults differ. The file is never more accessible than
 the chain it replaces, and the chain is readable by the same people afterwards.
+It is created open to its owner alone; on macOS, where an entry a folder hands
+down is granted regardless of those bits, it is created refusing inheritance,
+so it takes nothing from its folder even for a moment. A failure to read an
+access list is an error, never taken to mean there is none.
 When that access cannot be reproduced (on POSIX, a chain owned by another
 user, whose ownership only that user or root can give a file) the update is
 refused, the old chain is kept and the job reports the failure. A new

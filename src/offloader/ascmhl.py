@@ -519,15 +519,24 @@ def _create_staging_posix(candidate: Path, chain: Path, flags: int) -> int:
     can read the chain: `0640` means something else once the group has.
 
     So the file is created open to its owner alone (the owner half of the
-    chain's bits, which no folder default can widen), then given the chain's
-    owner and group, then its access list, then its exact bits, all while it
-    is empty. If any of that is refused the file is removed and the error
-    raised: the old chain is kept rather than replaced by one with different
-    readers.
+    chain's bits), then given the chain's owner and group, then its access
+    list, then its exact bits, all while it is empty. If any of that is
+    refused the file is removed and the error raised: the old chain is kept
+    rather than replaced by one with different readers.
+
+    Owner-only bits are enough at creation on Linux, where a folder's default
+    list reaches a new file only through its group bits, which are off. They
+    are not on macOS: an entry a folder hands down is granted before the bits
+    are looked at, and whoever it names could open the empty file and keep
+    it open. There the file is created refusing inheritance; see
+    `_create_uninherited_macos`.
     """
     recorded = os.stat(chain)
     mode = stat.S_IMODE(recorded.st_mode)
-    descriptor = os.open(longpath.extended(candidate), flags, mode & 0o700)
+    if sys.platform == "darwin" and _macos_has_access_list(candidate.parent):
+        descriptor = _create_uninherited_macos(candidate, flags, mode & 0o700)
+    else:
+        descriptor = os.open(longpath.extended(candidate), flags, mode & 0o700)
     try:
         created = os.fstat(descriptor)
         owner = recorded.st_uid if recorded.st_uid != created.st_uid else -1
@@ -595,50 +604,154 @@ def _copy_access_list_linux(chain: Path, descriptor: int) -> None:
             raise
 
 
+_ACL_TYPE_EXTENDED = 0x100          # the only kind macOS has
+_ACL_FLAG_NO_INHERIT = 1 << 17
+_FILESEC_MODE = 4
+_FILESEC_ACL = 5
+
+
+def _absent_access_list(code: int) -> bool:
+    """What a failed macOS access-list lookup means: True when the file has
+    no list (or its volume keeps none). Anything else is a real failure and
+    is raised, never read as "no list": taking `ENOMEM` for an empty answer
+    would let a list the folder handed down survive into the new chain.
+    """
+    if code in (0, errno.ENOENT) or code in _NO_ACCESS_LIST:
+        return True
+    raise OSError(code, os.strerror(code))
+
+
+def _macos_acl_api():
+    """libc's access-list calls, with their types declared. macOS only."""
+    import ctypes
+
+    pointer, integer = ctypes.c_void_p, ctypes.c_int
+    signatures = {
+        "acl_get_file": (pointer, [ctypes.c_char_p, integer]),
+        "acl_get_fd_np": (pointer, [integer, integer]),
+        "acl_set_fd_np": (integer, [integer, pointer, integer]),
+        "acl_init": (pointer, [integer]),
+        "acl_free": (integer, [pointer]),
+        "acl_get_flagset_np": (integer, [pointer, ctypes.POINTER(pointer)]),
+        "acl_add_flag_np": (integer, [pointer, integer]),
+        "filesec_init": (pointer, []),
+        "filesec_set_property": (integer, [pointer, integer, pointer]),
+        "filesec_free": (None, [pointer]),
+        "openx_np": (integer, [ctypes.c_char_p, integer, pointer]),
+    }
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        for name, (restype, argtypes) in signatures.items():
+            function = getattr(libc, name)
+            function.restype, function.argtypes = restype, argtypes
+    except AttributeError as exc:
+        raise OSError(errno.ENOSYS, f"access-list calls unavailable: {exc}") from exc
+    return libc
+
+
+def _macos_acl_of_path(libc, path: Path):
+    """The access list at `path` (to be freed), or None when it has none."""
+    import ctypes
+
+    ctypes.set_errno(0)
+    acl = libc.acl_get_file(os.fsencode(path), _ACL_TYPE_EXTENDED)
+    if acl or _absent_access_list(ctypes.get_errno()):
+        return acl or None
+    return None
+
+
+def _macos_acl_of_descriptor(libc, descriptor: int):
+    """The access list of an open file (to be freed), or None."""
+    import ctypes
+
+    ctypes.set_errno(0)
+    acl = libc.acl_get_fd_np(descriptor, _ACL_TYPE_EXTENDED)
+    if acl or _absent_access_list(ctypes.get_errno()):
+        return acl or None
+    return None
+
+
+def _macos_has_access_list(folder: Path) -> bool:
+    """Whether `folder` has an access list, so may hand entries down."""
+    libc = _macos_acl_api()
+    acl = _macos_acl_of_path(libc, folder)
+    if acl:
+        libc.acl_free(acl)
+    return bool(acl)
+
+
+def _create_uninherited_macos(candidate: Path, flags: int, mode: int) -> int:
+    """Create `candidate` exclusively, taking nothing from its folder.
+
+    `openx_np` creates a file with its security given up front. An initial
+    access list flagged `ACL_FLAG_NO_INHERIT` is how the kernel is told not
+    to add the entries the folder hands to new files, so the file exists
+    from its first moment with an empty list and the given bits, and nobody
+    a folder entry names can open it.
+    """
+    import ctypes
+
+    libc = _macos_acl_api()
+
+    def check(result: int) -> None:
+        if result != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+
+    acl = libc.acl_init(0)
+    security = libc.filesec_init()
+    try:
+        if not acl or not security:
+            raise OSError(errno.ENOMEM, os.strerror(errno.ENOMEM))
+        flagset = ctypes.c_void_p()
+        check(libc.acl_get_flagset_np(acl, ctypes.byref(flagset)))
+        check(libc.acl_add_flag_np(flagset, _ACL_FLAG_NO_INHERIT))
+        boxed_acl = ctypes.c_void_p(acl)
+        boxed_mode = ctypes.c_uint16(mode)
+        check(libc.filesec_set_property(security, _FILESEC_ACL,
+                                        ctypes.byref(boxed_acl)))
+        check(libc.filesec_set_property(security, _FILESEC_MODE,
+                                        ctypes.byref(boxed_mode)))
+        ctypes.set_errno(0)
+        descriptor = libc.openx_np(os.fsencode(candidate), flags, security)
+        if descriptor < 0:
+            code = ctypes.get_errno()
+            # OSError picks FileExistsError for EEXIST, which the caller's
+            # retry on a taken name relies on.
+            raise OSError(code, os.strerror(code), str(candidate))
+        return descriptor
+    finally:
+        if security:
+            libc.filesec_free(security)
+        if acl:
+            libc.acl_free(acl)
+
+
 def _copy_access_list_macos(chain: Path, descriptor: int) -> None:
     import ctypes
 
-    extended = 0x100  # ACL_TYPE_EXTENDED, the only kind macOS has
+    libc = _macos_acl_api()
+    recorded = _macos_acl_of_path(libc, chain)
+    current = empty = None
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        get_file, get_fd = libc.acl_get_file, libc.acl_get_fd_np
-        set_fd, new, free = libc.acl_set_fd_np, libc.acl_init, libc.acl_free
-    except (OSError, AttributeError):
-        return
-    get_file.restype = get_fd.restype = new.restype = ctypes.c_void_p
-    get_file.argtypes = [ctypes.c_char_p, ctypes.c_int]
-    get_fd.argtypes = [ctypes.c_int, ctypes.c_int]
-    set_fd.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-    set_fd.restype = ctypes.c_int
-    new.argtypes = [ctypes.c_int]
-    free.argtypes = [ctypes.c_void_p]
-    free.restype = ctypes.c_int
-
-    ctypes.set_errno(0)
-    recorded = get_file(os.fsencode(chain), extended)
-    if not recorded:
-        code = ctypes.get_errno()
-        if code not in (0, errno.ENOENT) and code not in _NO_ACCESS_LIST \
-                and code != errno.EINVAL:
-            raise OSError(code, os.strerror(code))
-        if code not in (0, errno.ENOENT):
-            return                      # the volume keeps no access lists
-    inherited = get_fd(descriptor, extended)
-    empty = None
-    try:
-        if not recorded and not inherited:
+        # Raises when the lookup fails: only a file known to have no list
+        # may be left without one being set.
+        current = _macos_acl_of_descriptor(libc, descriptor)
+        if not recorded and not current:
             return                      # none on either: nothing to do
         wanted = recorded
         if not wanted:
             # An empty list is how one is removed (what `chmod -N` does).
-            wanted = empty = new(0)
-        if set_fd(descriptor, wanted, extended) != 0:
+            wanted = empty = libc.acl_init(0)
+            if not wanted:
+                raise OSError(errno.ENOMEM, os.strerror(errno.ENOMEM))
+        if libc.acl_set_fd_np(descriptor, wanted, _ACL_TYPE_EXTENDED) != 0:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
     finally:
-        for acl in (recorded, inherited, empty):
+        for acl in (recorded, current, empty):
             if acl:
-                free(acl)
+                libc.acl_free(acl)
 
 
 def _discard(temporary: Path | None) -> None:

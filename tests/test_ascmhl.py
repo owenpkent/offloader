@@ -1548,3 +1548,82 @@ def test_a_macos_chain_with_no_access_list_does_not_take_its_folders(
     assert _macos_acl(chain) == []
     assert manifest.name in chain.read_text("utf-8")
     assert not job.report_failures
+
+
+def test_a_failed_access_list_lookup_is_never_read_as_no_list():
+    """`ENOENT` is how macOS says a file has no access list. Any other
+    failure says nothing about the file, and reading `ENOMEM` as "none" let
+    a list the folder handed down stay on the new chain."""
+    import errno
+
+    assert ascmhl._absent_access_list(errno.ENOENT) is True
+    assert ascmhl._absent_access_list(0) is True
+    for code in (errno.ENOMEM, errno.EACCES, errno.EIO, errno.EINVAL):
+        with pytest.raises(OSError) as raised:
+            ascmhl._absent_access_list(code)
+        assert raised.value.errno == code
+
+
+_ON_MACOS = hasattr(os, "uname") and os.uname().sysname == "Darwin"
+
+
+@pytest.mark.skipif(not _ON_MACOS, reason="macOS access lists")
+@pytest.mark.parametrize("chain_rule", [None, "everyone allow write"])
+def test_the_macos_staging_file_takes_nothing_from_its_folder(
+        tmp_path: Path, monkeypatch, chain_rule):
+    """A folder entry marked to be handed down is granted before the mode
+    bits are looked at, so owner-only bits do not keep its grantee out of a
+    new file. The staging file must exist without it from the first moment,
+    not have it taken off afterwards."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    if chain_rule:
+        subprocess.run(["chmod", "+a", chain_rule, str(chain)], check=True,
+                       capture_output=True)
+    recorded = _macos_acl(chain)
+    subprocess.run(["chmod", "+a", "everyone allow read,file_inherit",
+                    str(directory)], check=True, capture_output=True)
+
+    at_creation = []
+    real = ascmhl._copy_access_list
+
+    def spy(existing, descriptor):
+        (staging,) = directory.glob("*.tmp")
+        at_creation.append((_macos_acl(staging),
+                            stat.S_IMODE(os.fstat(descriptor).st_mode) & 0o077))
+        return real(existing, descriptor)
+
+    monkeypatch.setattr(ascmhl, "_copy_access_list", spy)
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert at_creation == [([], 0)]
+    assert _macos_acl(chain) == recorded
+    assert manifest.name in chain.read_text("utf-8")
+    assert not job.report_failures
+
+
+@pytest.mark.skipif(not _ON_MACOS, reason="macOS access lists")
+def test_a_failed_lookup_of_the_staging_files_list_keeps_the_old_chain(
+        tmp_path: Path, monkeypatch):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    before = chain.read_bytes()
+    before_names = sorted(p.name for p in directory.iterdir())
+
+    def out_of_memory(_libc, _descriptor):
+        import errno
+
+        raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+    monkeypatch.setattr(ascmhl, "_macos_acl_of_descriptor", out_of_memory)
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert chain.read_bytes() == before
+    assert sorted(p.name for p in directory.iterdir()) == sorted(
+        before_names + [manifest.name])
+    assert any("ASC MHL chain" in failure and "access list" in failure
+               for failure in job.report_failures)
