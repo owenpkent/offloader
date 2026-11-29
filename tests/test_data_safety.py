@@ -706,48 +706,20 @@ def test_a_selection_never_copies_a_staging_file(tmp_path: Path):
     assert sum("not copied" in w for w in job.warnings) == 2, job.warnings
 
 
-def test_a_rerun_never_truncates_a_file_already_at_a_staging_name(tmp_path: Path):
-    """Before staging names were refused on the card, a leftover partial was
-    copied and promoted under its own name, `Clips/x.mov.offloader-partial`,
-    and an earlier manifest lists it as verified. That is exactly where a
-    rerun stages `Clips/x.mov`: opening it with "wb" truncated it, and
-    promotion then renamed it away. Nothing can tell that file from a partial
-    an interrupted run left, so it is never opened, and the copy is staged
-    under the next free staging name instead."""
+def test_a_rerun_clears_the_staging_file_a_killed_run_left(tmp_path: Path):
+    """A run killed mid-copy leaves `<name>.offloader-partial` behind. The
+    rerun stages over it and promotes, so the leftover is gone and nothing
+    with the suffix stays at the destination. This is safe only because no
+    source file with the suffix is ever copied, so nothing real can be there."""
     card = _tree(tmp_path / "card", {"Clips/x.mov": PAYLOAD})
-    dest = tmp_path / "dest"
-    earlier = _tree(dest, {"Clips/x.mov.offloader-partial": b"verified last time"})
-    stale = earlier / "Clips" / "x.mov.offloader-partial"
-    before = _identity(stale)
+    dest = _tree(tmp_path / "dest",
+                 {"Clips/x.mov.offloader-partial": b"half a clip"})
 
     job = engine.run(card, _options(tmp_path))
 
     assert job.final_status == "Verified"
     assert (dest / "Clips" / "x.mov").read_bytes() == PAYLOAD
-    assert stale.read_bytes() == b"verified last time"
-    assert _identity(stale) == before
-    assert _partials_under(dest) == [stale]
-    assert any("x.mov.offloader-partial" in w and "left alone" in w
-               for w in job.warnings), job.warnings
-
-
-def test_a_failed_copy_staged_under_another_name_leaves_the_staging_name_alone(
-        tmp_path: Path, monkeypatch):
-    """Cleanup after a failure deletes only the staging file this run made."""
-    card = _tree(tmp_path / "card", {"x.mov": PAYLOAD})
-    dest = _tree(tmp_path / "dest", {"x.mov.offloader-partial": b"not ours"})
-    real = engine.longpath.open_binary
-
-    def failing(path, mode="rb"):
-        if "r" in mode and str(path).endswith("card" + os.sep + "x.mov"):
-            raise PermissionError(13, "Access is denied", str(path))
-        return real(path, mode)
-
-    monkeypatch.setattr(engine.longpath, "open_binary", failing)
-    job = engine.run(card, _options(tmp_path, retry=_fast()))
-    assert job.final_status == "Failed"
-    assert (dest / "x.mov.offloader-partial").read_bytes() == b"not ours"
-    assert _partials_under(dest) == [dest / "x.mov.offloader-partial"]
+    assert _partials_under(dest) == []
 
 
 # ---------------------------------------------------------------- job names

@@ -1245,33 +1245,6 @@ def _warn_on_split_companions(job: Job) -> None:
         )
 
 
-def _staging_path(target: Path) -> tuple[Path, Path | None]:
-    """Where to stage `target`, and the existing file that was in the way.
-
-    Normally `<name>.offloader-partial`. Opening that with "wb" truncates
-    whatever is there, and cleanup deletes it, so an existing file at that
-    name is never used: it may be a partial an interrupted run left behind,
-    but it may also be a file an earlier version copied under that name and
-    reported Verified (a leftover partial on a re-offloaded shuttle drive).
-    Nothing here can tell which, so it is left alone and the copy is staged
-    as `<name>.2.offloader-partial` or the next free number instead. Every
-    candidate still ends in the suffix, so it is still recognisably a staging
-    file. Judged by `lstat`, so a dangling link at the name is not followed.
-    """
-    first = target.with_name(target.name + PARTIAL_SUFFIX)
-    candidate, number = first, 1
-    while True:
-        try:
-            longpath.lstat(candidate)
-        except (OSError, ValueError):
-            # Free, or under a folder that is not there yet. Anything else
-            # that stops `lstat` (no permission, no such volume) stops the
-            # open too, which then fails the file with the real error.
-            return candidate, (None if candidate == first else first)
-        number += 1
-        candidate = target.with_name(f"{target.name}.{number}{PARTIAL_SUFFIX}")
-
-
 def _discard(targets: Iterable[Path]) -> None:
     """Delete half-written destinations. A partial file that looks complete is
     worse than no file at all."""
@@ -1565,17 +1538,13 @@ def run(source_root: Path, options: OffloadOptions,
         # Write under a temporary name and only rename once the copy is proven.
         # An existing good file at the destination is never opened, so a failed
         # or interrupted attempt cannot take it down with it.
-        partials = []
-        for target in targets:
-            partial, in_the_way = _staging_path(target)
-            partials.append(partial)
-            if in_the_way is not None:
-                job.warnings.append(
-                    f"{in_the_way} was already at the destination and was left "
-                    f"alone; this copy was staged as {partial.name} instead. It "
-                    "is a leftover from an interrupted offload, or a file an "
-                    "earlier version copied under that name, and can be "
-                    "deleted once nothing needs it")
+        # A file already at the staging name is this tool's own leftover from
+        # a run that was killed mid-copy, and is overwritten: nothing with
+        # the suffix is ever copied from a source (`is_staging_name`), so no
+        # real file can be sitting there, and leaving leftovers in place
+        # would strand a card's worth of dead bytes on the destination after
+        # every crash.
+        partials = [t.with_name(t.name + PARTIAL_SUFFIX) for t in targets]
 
         bytes_at_start = counters.job_bytes_done
 

@@ -39,9 +39,7 @@ project uses [semantic versioning][semver].
   source file named `*.offloader-partial` (a leftover on a re-offloaded
   shuttle drive) was copied under that name, where a later file's staging
   copy could truncate or delete it after it was reported Verified. Such files
-  are no longer copied; each is named in a job warning. An existing file at a
-  staging name is never opened: the copy is staged under the next free
-  staging name and the file is left alone, with a warning.
+  are no longer copied; each is named in a job warning.
 - **A job name could put reports outside the destination.** `--name`, the
   app's job name and the volume label were joined onto each destination as
   `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere

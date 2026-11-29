@@ -98,12 +98,14 @@ rerun. The rule is applied in the scan, so the copy, `report` and the app's
 duplicate-card check all see the same file list, and to a timeline selection,
 by source name and by final name.
 
-A file already sitting at a staging name is never opened or deleted either. It
-may be a partial left by an interrupted run, but it may also be a file an
-earlier version copied under that name and reported Verified, and nothing
-distinguishes the two. The copy is staged as `<name>.2.offloader-partial` (or
-the next free number) instead, and a warning names the file that was left
-alone, which can be deleted once nothing needs it.
+A file already sitting at a staging name at a destination is treated as this
+tool's own leftover from a run that was killed mid-copy, and the next copy of
+that file stages over it, as it always has. That is what keeps a crash from
+stranding dead bytes on the destination. **Limit:** a version before this rule
+could copy a leftover from a source and promote it under its staging name. If
+such a file is still at a destination, a later copy of the file it shadows
+(`x.mov` for `x.mov.offloader-partial`, in the same folder) overwrites it, and
+the earlier manifest that listed it then fails `verify` as missing.
 
 ## What "verified" actually means
 
