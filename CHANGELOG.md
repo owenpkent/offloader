@@ -270,6 +270,13 @@ project uses [semantic versioning][semver].
   the original was in hand. It is now `present` if a candidate is that file
   (or holds its bytes) and a `gap` copied from its own path otherwise, with
   the others listed. `ambiguous` remains for an unreadable path.
+- **The timeline mirror layout now starts with the volume.** It dropped the
+  volume, so `D:/Footage/A001/clip.mov` and `E:/Footage/A001/clip.mov` both
+  mapped to `Footage/A001/clip.mov` and the whole offload was refused as a
+  collision. A drive letter is now a folder named by the letter
+  (`E/Footage/A001/clip.mov`), a UNC root becomes `server/share/...`, and on
+  POSIX the path below `/` is kept. Destinations from earlier runs of `--layout
+  mirror` have one folder level fewer.
 
 ### Added
 

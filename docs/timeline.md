@@ -199,11 +199,21 @@ Premiere and Resolve both export for interchange. The others work if installed;
 
 ## Layout at the destination
 
-`--layout mirror` (the default) keeps each file's path below its volume root,
-so `D:\ChairsDoc_backup\audio\boom\260828_001.wav` lands at
-`ChairsDoc_backup\audio\boom\260828_001.wav`. Longer than a flat folder, and
-worth it for two reasons: it records where each file came from, and two files
-of the same name from different trees cannot land on each other.
+`--layout mirror` (the default) recreates each file's full path, starting with
+its volume as a folder:
+
+| Timeline path | Lands at, below the destination |
+| --- | --- |
+| `D:\ChairsDoc_backup\audio\boom\260828_001.wav` | `D/ChairsDoc_backup/audio/boom/260828_001.wav` |
+| `\\server\share\Media\a.mov` | `server/share/Media/a.mov` |
+| `/Volumes/Edit/Media/a.mov` | `Volumes/Edit/Media/a.mov` |
+
+A drive letter becomes a folder named by the letter, a UNC root becomes
+`server/share`, and on POSIX the path below `/` is kept as it is, because a
+mount point is already part of it. Longer than a flat folder, and worth it for
+two reasons: it records where each file came from, and two files of the same
+name from different trees or volumes (`D:\Footage\A001\clip.mov` and
+`E:\Footage\A001\clip.mov`) cannot land on each other.
 
 `--layout flat` puts everything in one folder. If that would put two files on
 one path, the offload is refused before a byte moves, the same as for a card.

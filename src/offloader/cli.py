@@ -209,10 +209,13 @@ def _timeline_options(parser: argparse.ArgumentParser) -> None:
                         help="do not let a proxy already on disk stand in for "
                              "a camera original the timeline references")
     parser.add_argument("--layout", choices=("mirror", "flat"), default="mirror",
-                        help="'mirror' (default) keeps each file's path below "
-                             "its volume root, so where it came from stays "
-                             "visible and two same-named files cannot land on "
-                             "each other; 'flat' puts every file in one folder")
+                        help="'mirror' (default) recreates each file's full path "
+                             "starting with its volume (E:\\Media\\a.mov "
+                             "becomes E/Media/a.mov, \\\\server\\share\\a.mov "
+                             "becomes server/share/a.mov), so where it came "
+                             "from stays visible and same-named files cannot "
+                             "land on each other; 'flat' puts every file in "
+                             "one folder")
 
 
 def build_parser() -> argparse.ArgumentParser:

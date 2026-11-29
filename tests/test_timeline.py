@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import csv
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -269,8 +269,9 @@ def test_mirror_layout_keeps_the_path_below_the_volume(library: Path,
     gap = _write(tmp_path / "elsewhere" / "deep" / "B002.mov", b"x")
     (entry,) = timeline.selection(
         timeline.resolve([_ref("B002.mov", gap)], [library]))
-    assert entry.relative == Path(*gap.parts[1:])
+    assert entry.relative == timeline.mirror_relative(gap)
     assert not entry.relative.is_absolute()
+    assert entry.relative.name == "B002.mov"
 
 
 def test_flat_layout_is_the_basename(library: Path, tmp_path: Path):
@@ -691,3 +692,24 @@ def test_cancelled_selection_lists_unreached_files_at_their_selected_paths(
     dest = tmp_path / "dest"
     unhashed = [row for row in job.manifest_rows(0) if row.checksum is None]
     assert [row.path for row in unhashed] == [dest / "volB" / "sound" / "B.wav"]
+
+
+@pytest.mark.parametrize("path, expected", [
+    (PureWindowsPath("E:/Media/a.mov"), "E/Media/a.mov"),
+    (PureWindowsPath("D:/Footage/A001/clip.mov"), "D/Footage/A001/clip.mov"),
+    (PureWindowsPath("e:/Footage/clip.mov"), "e/Footage/clip.mov"),
+    (PureWindowsPath("//server/share/Media/a.mov"), "server/share/Media/a.mov"),
+    (PureWindowsPath("//?/E:/Media/a.mov"), "E/Media/a.mov"),
+    (PureWindowsPath("//?/UNC/server/share/a.mov"), "server/share/a.mov"),
+    (PurePosixPath("/Volumes/Edit/Media/a.mov"), "Volumes/Edit/Media/a.mov"),
+    (PurePosixPath("/mnt/card/a.mov"), "mnt/card/a.mov"),
+])
+def test_mirror_layout_starts_with_the_volume(path, expected: str):
+    """Pure, so Windows and UNC forms are tested on every runner."""
+    assert timeline.mirror_relative(path).as_posix() == expected
+
+
+def test_same_path_on_two_drives_does_not_collide_in_the_mirror_layout():
+    first = timeline.mirror_relative(PureWindowsPath("D:/Footage/A001/clip.mov"))
+    second = timeline.mirror_relative(PureWindowsPath("E:/Footage/A001/clip.mov"))
+    assert first != second
