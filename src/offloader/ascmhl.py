@@ -19,6 +19,8 @@ import glob
 import os
 import platform
 import re
+import secrets
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -337,26 +339,51 @@ def _indent_and_write(element: ET.Element, path: Path) -> None:
 def _replace_atomically(element: ET.Element, path: Path) -> None:
     """Write `element` over `path` so a failure leaves the old file as it was.
 
-    The bytes go to a temporary file in the same folder, which replaces the
-    target in one step. Its name does not match the manifest pattern, and it
-    is opened the ordinary way (as `config.write_json` does), so the chain
-    keeps the permissions any other file written here gets: a `mkstemp` file
-    is owner-only, which would lock other users of a shared volume out of it.
+    The bytes go to a uniquely named temporary file in the same folder, which
+    replaces the target in one step. The file is created exclusively (and
+    without following a symlink), so nothing that already exists, a clip or a
+    link to one included, is ever opened, truncated or removed; only a
+    temporary file this call created is unlinked. Its name does not match the
+    manifest pattern. It is created with the ordinary mode (`mkstemp` would
+    make it owner-only, locking other users of a shared volume out), and an
+    existing chain's permission bits are carried over on POSIX.
     """
-    temporary = path.with_name(path.name + ".tmp")
+    temporary: Path | None = None
     try:
         payload = _serialise(element)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(temporary, "wb") as stream:
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        descriptor = -1
+        for attempt in range(5):
+            candidate = path.with_name(
+                f"{path.name}.{secrets.token_hex(8)}.tmp")
+            try:
+                descriptor = os.open(candidate, flags, 0o666)
+            except FileExistsError:
+                if attempt == 4:
+                    raise
+                continue
+            temporary = candidate
+            break
+        with os.fdopen(descriptor, "wb") as stream:
             stream.write(payload)
             stream.flush()
+            if os.name == "posix":
+                try:
+                    mode = stat.S_IMODE(os.stat(path).st_mode)
+                except FileNotFoundError:
+                    mode = None  # new history: keep the creation mode
+                if mode is not None:
+                    os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
         os.replace(temporary, path)
     except OSError as exc:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
         raise ChainUpdateError(
             f"could not write {path.name}, so the existing chain was kept "
             f"and the new generation was not recorded in it: {exc}") from exc
@@ -433,11 +460,24 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
                 "since it was recorded; the chain no longer matches it.")
 
     entries = list(recorded)
-    numbers = {sequence for sequence, _name, _c4 in recorded}
+    # Numbers are compared by value, so a chain that spells 2 as "0002" still
+    # blocks a new file numbered 2. The recorded strings are written back as
+    # they were. A recorded value that is not an integer cannot be compared,
+    # so it is kept as written and reported rather than treated as free.
+    numbers: set[int] = set()
+    for sequence, name, _c4 in recorded:
+        try:
+            numbers.add(int(sequence))
+        except ValueError:
+            warnings.append(
+                f"ASC MHL chain entry for {name} has a sequence number "
+                f"({sequence!r}) that is not an integer; it was kept as "
+                "written.")
     for manifest in manifests:
         if manifest.name not in known:
-            sequence = str(int(_MANIFEST_PATTERN.match(manifest.name).group(1)))
-            if sequence in numbers:
+            number = int(_MANIFEST_PATTERN.match(manifest.name).group(1))
+            sequence = str(number)
+            if number in numbers:
                 # Appending would put two entries under one number. Keep the
                 # chain as recorded and say so.
                 warnings.append(
@@ -445,7 +485,7 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
                     "is not in the chain, and that number is already recorded "
                     "for a different file; it was not added.")
                 continue
-            numbers.add(sequence)
+            numbers.add(number)
             entries.append((sequence, manifest.name,
                             c4_of_bytes(manifest.read_bytes())))
 

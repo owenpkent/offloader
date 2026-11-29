@@ -112,12 +112,18 @@ generations that have none. It does not rehash what is on disk and rewrite the
 record, which would hand a manifest that was edited or bit-rotted a fresh,
 matching C4 and let a deleted one vanish from the chain.
 
-The file is replaced atomically: the new chain is written to a temporary file
-in the `ascmhl/` folder and renamed over the old one, so a failed write (a full
-disk) leaves the existing chain exactly as it was. A new generation's sequence
-number is above both the highest manifest on disk and the highest number the
-chain records, so a number is never reused, even after a generation file is
-deleted.
+The file is replaced atomically: the new chain is written to a uniquely named
+temporary file in the `ascmhl/` folder, created exclusively so that nothing
+already there is opened, followed or removed, and renamed over the old one. A
+failed write (a full disk) leaves the existing chain exactly as it was, and
+only a temporary file this write created is cleaned up. On POSIX an existing
+chain keeps its permission bits; a new one gets the ordinary creation mode. A
+new generation's sequence number is above both the highest manifest on disk
+and the highest number the chain records, so a number is never reused, even
+after a generation file is deleted. Numbers are compared by value, so a
+recorded `0002` blocks a file numbered 2; the recorded text is written back
+unchanged. A recorded number that is not an integer is kept as written and
+reported in a warning.
 
 Where the chain and the disk disagree, the entry is kept and the job gets a
 warning, which the terminal prints and the app shows when the job ends (the

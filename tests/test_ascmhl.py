@@ -9,7 +9,9 @@ manifest writer is diffed against the manifest that project produced.
 from __future__ import annotations
 
 import datetime as _dt
+import os
 import re
+import stat
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -406,8 +408,9 @@ def test_a_removed_generation_file_never_hands_its_number_on(tmp_path: Path):
     assert _sequence_list(destination) == ["1", "2", "3"]
 
 
+@pytest.mark.parametrize("spelling", ["2", "0002"])
 def test_an_unrecorded_file_reusing_a_recorded_number_is_not_appended(
-        tmp_path: Path):
+        tmp_path: Path, spelling: str):
     _jobs, destination = _write_generations(tmp_path, 2)
     directory = destination / "ascmhl"
     second = ascmhl.existing_manifests(destination)[-1]
@@ -415,13 +418,112 @@ def test_an_unrecorded_file_reusing_a_recorded_number_is_not_appended(
     (directory / second.name.replace("0002_", "0002_other_", 1)).write_bytes(
         second.read_bytes())
     chain = directory / "ascmhl_chain.xml"
+    if spelling != "2":
+        chain.write_bytes(chain.read_bytes().replace(
+            b'sequencenr="2"', f'sequencenr="{spelling}"'.encode()))
     before = chain.read_bytes()
 
     _path, warnings = ascmhl.update_chain(destination)
 
     assert chain.read_bytes() == before
-    assert _sequence_list(destination) == ["1", "2"]
+    assert _sequence_list(destination) == ["1", spelling]
     assert any("0002" in w and "already recorded" in w for w in warnings)
+
+
+def test_a_recorded_sequence_that_is_not_an_integer_is_kept_and_reported(
+        tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 2)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.write_text(chain.read_text(encoding="utf-8").replace(
+        'sequencenr="2"', 'sequencenr="two"'), encoding="utf-8")
+
+    _path, warnings = ascmhl.update_chain(destination)
+
+    assert _sequence_list(destination) == ["1", "two"]
+    assert any("not an integer" in w and "two" in w for w in warnings)
+    assert ascmhl.next_sequence(destination) == 3
+
+
+def test_next_sequence_counts_a_zero_padded_recorded_number(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 2)
+    ascmhl.existing_manifests(destination)[-1].unlink()
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.write_text(chain.read_text(encoding="utf-8").replace(
+        'sequencenr="2"', 'sequencenr="0002"'), encoding="utf-8")
+
+    assert ascmhl.next_sequence(destination) == 3
+
+
+def _temporary_files(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir()
+                  if p.name.endswith(".tmp"))
+
+
+def test_a_file_at_the_old_fixed_temporary_name_is_left_alone(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    squatter = directory / "ascmhl_chain.xml.tmp"
+    squatter.write_bytes(b"not ours")
+
+    ascmhl.update_chain(destination)
+
+    assert squatter.read_bytes() == b"not ours"
+    assert _temporary_files(directory) == ["ascmhl_chain.xml.tmp"]
+
+
+def test_a_symlink_at_the_old_temporary_name_does_not_reach_the_clip(
+        tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    clip = destination / "A001.mov"
+    clip.write_bytes(b"precious clip bytes")
+    link = directory / "ascmhl_chain.xml.tmp"
+    try:
+        link.symlink_to(clip)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not permitted on this machine")
+
+    ascmhl.update_chain(destination)
+
+    assert clip.read_bytes() == b"precious clip bytes"
+    assert link.is_symlink()
+
+
+def test_a_successful_update_leaves_no_temporary_file(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 2)
+    directory = destination / "ascmhl"
+    before = sorted(p.name for p in directory.iterdir())
+
+    ascmhl.update_chain(destination)
+
+    assert sorted(p.name for p in directory.iterdir()) == before
+    assert _temporary_files(directory) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_replacing_the_chain_keeps_its_permission_bits(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.chmod(0o640)
+    previous = os.umask(0o077)
+    try:
+        ascmhl.update_chain(destination)
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(chain.stat().st_mode) == 0o640
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_a_new_chain_gets_the_mode_the_umask_gives(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.unlink()
+    previous = os.umask(0o022)
+    try:
+        ascmhl.update_chain(destination)
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(chain.stat().st_mode) == 0o644
 
 
 def _fail_replace(monkeypatch):

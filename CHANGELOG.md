@@ -38,9 +38,11 @@ project uses [semantic versioning][semver].
   edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
   the chain. The chain is now append-only: recorded entries are kept as they
   were, and a generation that is missing or no longer matches, or a missing
-  chain (rebuilt), adds a job warning. The chain is replaced atomically, so a
-  failed write keeps the old one. Sequence numbers never reuse a number the
-  chain records. A chain that cannot be read (left untouched) or written
+  chain (rebuilt), adds a job warning. The chain is replaced atomically through
+  a uniquely named, exclusively created temporary file (nothing that already
+  exists is opened or removed) that keeps an existing chain's permissions on
+  POSIX, so a failed write keeps the old one. Sequence numbers never reuse a
+  number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
   leaves the new generation unrecorded, which is a report failure: the job
   reads `Verified, reports failed` and the CLI exits 5.
 - **A timeline offload could call a partial cut complete.** With nothing to
