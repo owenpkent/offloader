@@ -1145,11 +1145,14 @@ def run(source_root: Path, options: OffloadOptions,
     # authority on what the job contains; `transfer` is only the sequence the
     # bytes move in. job.files is put back into `files` order before returning.
     # A selection is already in the order its selector chose, and reordering
-    # by proxy directory would only second-guess that.
+    # by proxy directory would only second-guess that. Proxies are a
+    # camera-card idea; a generic data tree keeps its tree order.
     if options.selection is not None:
         transfer = list(files)
     else:
-        transfer = order_for_transfer(files, source_root, options.proxies_first)
+        transfer = order_for_transfer(
+            files, source_root,
+            options.proxies_first and options.profile.probes_media)
 
     host = sysinfo.collect()
     job = Job(

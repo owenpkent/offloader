@@ -97,7 +97,7 @@ would close it.
 
 ### Sound
 
-- **The rest of the iXML document** — the `HISTORY`, `USER` and `LOCATION`
+- **The rest of the iXML document**: the `HISTORY`, `USER` and `LOCATION`
   blocks, and `bext`'s `CodingHistory`. The chunk is already parsed; these are
   fields nothing in the report shows yet.
 - **Sound Devices' structured `Description`** (`sSPEED=`, `sTAKE=` and friends)

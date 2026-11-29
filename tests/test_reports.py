@@ -510,3 +510,29 @@ def test_pdf_document_title_carries_route_and_date(sample_job: Job, tmp_path: Pa
     assert str(sample_job.source_root) in title
     assert str(sample_job.destination_roots[0]) in title
     assert f"{sample_job.started:%Y-%m-%d}" in title
+
+
+#: The header as it was before the sound-card columns, written out literally
+#: (from origin/main) so a change to COLUMNS cannot quietly move them too.
+PRE_SOUND_HEADER = [
+    "File Name", "Relative Path", "Size (bytes)", "Size", "Checksum Type",
+    "Source Checksum", "Source Path", "Destination", "Destination Path",
+    "Destination Checksum", "Status", "Created", "Modified", "Container",
+    "Resolution", "Video Codec", "FPS", "Duration (sec)", "Frames", "Timecode",
+    "Camera", "Lens", "Reel", "Scene", "Take", "Good Take", "Colour Science",
+    "Error", "Companion Of",
+]
+
+
+def test_the_csv_keeps_existing_columns_in_place(tmp_path: Path):
+    """REGRESSION. New columns are appended so index-based consumers are
+    unaffected; the sound columns had been inserted mid-row."""
+    path = write_csv(_sound_job(tmp_path), tmp_path / "JobReport.csv")
+    rows = list(csv.reader(path.open(encoding="utf-8")))
+    header = rows[2]
+    assert header[:len(PRE_SOUND_HEADER)] == PRE_SOUND_HEADER
+    assert header[len(PRE_SOUND_HEADER):] == [
+        "Audio Codec", "Audio Channels", "Sample Rate (Hz)", "Bit Depth",
+        "Recorder", "Project", "Track Names", "Note"]
+    first = dict(zip(header, rows[3], strict=True))
+    assert first["Bit Depth"] == "24"

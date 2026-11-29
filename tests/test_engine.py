@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from offloader import companions, engine, hashers
-from offloader.models import FileStatus, VerificationMode
+from offloader.models import FileStatus, Profile, VerificationMode
 
 
 def _options(tmp_path: Path, **overrides) -> engine.OffloadOptions:
@@ -539,3 +539,11 @@ def test_a_clean_offload_says_nothing_about_companions(tmp_path: Path):
     assert not any("belongs with it" in w for w in job.warnings)
 
 
+def test_data_profile_keeps_tree_order_even_with_proxies_first(proxy_card: Path,
+                                                              tmp_path: Path):
+    """REGRESSION. Proxy hoisting is a camera-card idea; a generic data tree
+    that happens to hold a folder called Proxy must copy in tree order."""
+    moved = _transferred(proxy_card, tmp_path, profile=Profile.DATA,
+                         proxies_first=True)
+    assert moved == ["C001.braw", "C002.braw", "C003.braw",
+                     "C001.mp4", "C002.mp4", "C003.mp4"]
