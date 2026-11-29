@@ -33,6 +33,7 @@ from .ascmhl import ASCMHL_DIRNAME
 from .ascmhl import NAMESPACE as ASCMHL_NAMESPACE
 from .ascmhl import directory_hashes as ascmhl_directory_hashes
 from .ascmhl import existing_manifests as ascmhl_existing_manifests
+from .ascmhl import job_name_from as ascmhl_job_name
 from .engine import DEFAULT_EXCLUDES, is_excluded
 from .hashers import ALGORITHMS, get_algorithm, hash_file
 from .integrity import evict_from_cache
@@ -805,24 +806,78 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
     date, the rule `supersede` applies between manifests. Card A002's clip
     landing on the path card A001's clip failed at is a later record of that
     path and no evidence at all that A001's clip was copied, so A001's failed
-    entry stays, and fails, beside it. An earlier failure that records no
-    size or date (a file a cancelled job never reached) has nothing to
-    compare, and a history records no job name to tie a rerun to it, so it
-    stays too.
+    entry stays, and fails, beside it.
+
+    An earlier failure that records no size or date has nothing of the source
+    to compare. It is a file a cancelled job never reached, or a marker for a
+    folder that could not be listed, and the job name each generation records
+    (`ascmhl.job_name_from`) is what ties a rerun to it, as it is between
+    classic manifests in `supersede`. It is dropped for a later generation
+    that names the same job and lists the same path with a hash, or lists
+    hashed files under the folder and nothing unhashed there. A generation
+    with no job name (another tool's, or one written before the name was
+    recorded) answers nothing this way, and nothing answers it.
+
+    The record that answers a failure need not be the latest one. Job A's
+    retry copies the clip its cancelled run never reached; job B later lists
+    the same file, byte for byte, under its own name. B's is now the latest
+    record of the path, and A's failure is still answered by A's retry,
+    because the retry recorded the digest the path is being checked against.
+    A record the latest one disagrees with answers nothing: what it described
+    is no longer what is at the path.
+
+    Failures are told apart by job as well as by path. Two jobs cancelled at
+    one path are two failures, each answered by its own rerun; folded into
+    one line, whichever job was repaired cleared the only record of both.
+
+    Only a record per path and a set of folders per job is kept while
+    reading, never a generation's whole list: a history of many generations
+    that all list the same files costs what one of them does.
 
     An earlier generation that cannot be read is an error, never skipped: it
     may be the only record of a failure.
     """
+    root_key = _entry_key(manifest.parent.parent)
+    own_job = _recorded_job_name(manifest)
+    #: Generation (None for `manifest` itself) -> the job it names.
+    jobs: dict[Path | None, str | None] = {None: own_job}
     #: Path -> the record it is judged by, the latest one.
     latest: dict[str, _Entry] = {}
+    #: Path -> earlier hashed records that agree with the latest on the
+    #: digest and differ from it in job or source facts: who else recorded
+    #: what is at the path now.
+    repairs: dict[str, list[_Witness]] = {}
+    #: (job, folders it lists hashed files under, folders it lists unhashed
+    #: entries under), for the generations read so far.
+    listings: set[tuple[str, frozenset[str], frozenset[str]]] = set()
     #: Failures already reported, so one source failing in three generations
     #: is one line.
-    failed: set[tuple[str, int | None, _dt.datetime | None]] = set()
+    failed: set[tuple[str, int | None, _dt.datetime | None, str | None]] = set()
+
+    def mark(key: str, entry: _Entry, job: str | None,
+             ) -> tuple[str, int | None, _dt.datetime | None, str | None]:
+        # An entry with a size and date is its source, whoever listed it.
+        # One with neither is only told apart by the job.
+        return (key, entry.size, entry.modified,
+                (job or "").casefold() if _nameless(entry) else None)
+
+    def listed(job: str | None, hashed_in: set[str], unhashed_in: set[str]) -> None:
+        if job:
+            listings.add((job.casefold(), frozenset(hashed_in),
+                          frozenset(unhashed_in)))
+
+    hashed_in: set[str] = set()
+    unhashed_in: set[str] = set()
     for entry in own:
         key = _entry_key(entry.path)
         latest.setdefault(key, entry)
+        if own_job:
+            _add_folders(key, hashed_in if _hashed(entry) else unhashed_in,
+                         root_key)
         if not _hashed(entry):
-            failed.add((key, entry.size, entry.modified))
+            failed.add(mark(key, entry, own_job))
+    listed(own_job, hashed_in, unhashed_in)
+
     found: list[_Entry] = []
     for generation in reversed(_earlier_generations(manifest)):
         try:
@@ -833,27 +888,112 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
         if root.tag != f"{{{ASCMHL_NAMESPACE}}}hashlist":
             raise ValueError(f"earlier generation {generation.name} of this "
                              "history is not an ASC MHL manifest")
+        job = jobs[generation] = ascmhl_job_name(root)
+        hashed_in, unhashed_in = set(), set()
         for entry in _ascmhl_entries(generation, root):
             key = _entry_key(entry.path)
-            entry = entry._replace(recorded_in=generation)
+            if job:
+                _add_folders(key, hashed_in if _hashed(entry) else unhashed_in,
+                             root_key)
             judged = latest.get(key)
+            if _hashed(entry):
+                if judged is None:
+                    entry = entry._replace(recorded_in=generation)
+                    latest[key] = entry
+                    found.append(entry)
+                elif _hashed(judged) and _same_digest(entry, judged):
+                    # A hash a later generation replaced with the same one:
+                    # the later record is what the path is checked against,
+                    # and this one says who else vouched for those bytes.
+                    witness = _Witness(job, entry.size, entry.modified)
+                    kept = repairs.setdefault(key, [])
+                    if (witness != _Witness(jobs[judged.recorded_in],
+                                            judged.size, judged.modified)
+                            and witness not in kept):
+                        kept.append(witness)
+                continue
+
             if judged is None:
-                latest[key] = entry
-            elif _hashed(entry):
-                # A hash a later generation replaced: the later one is the
-                # record of what is at this path now.
-                continue
-            elif _hashed(judged) and _same_facts(entry.size, entry.modified,
-                                                 judged.size, judged.modified):
-                continue
-            if not _hashed(entry):
-                mark = (key, entry.size, entry.modified)
-                if mark in failed:
+                if _nameless(entry) and _folder_listed(key, job, listings):
                     continue
-                failed.add(mark)
+                latest[key] = entry = entry._replace(recorded_in=generation)
+            elif _hashed(judged) and any(
+                    _answers(witness, entry, job) for witness in (
+                        _Witness(jobs[judged.recorded_in], judged.size,
+                                 judged.modified),
+                        *repairs.get(key, ()))):
+                continue
+            else:
+                entry = entry._replace(recorded_in=generation)
+            marked = mark(key, entry, job)
+            if marked in failed:
+                continue
+            failed.add(marked)
             found.append(entry)
+        # Only now: a marker is answered by a later generation, never by the
+        # one it is in.
+        listed(job, hashed_in, unhashed_in)
     return found
 
+
+class _Witness(NamedTuple):
+    """A hashed record of a path, as far as it can answer an earlier failure:
+    the job that wrote it and the source facts it recorded."""
+
+    job: str | None
+    size: int | None
+    modified: _dt.datetime | None
+
+
+def _answers(witness: _Witness, failure: _Entry, job: str | None) -> bool:
+    """Whether a hashed record answers an earlier unhashed one of its path:
+    the same source file, or, when the failure records nothing of its source,
+    the same job."""
+    return (_same_facts(failure.size, failure.modified,
+                        witness.size, witness.modified)
+            or (_nameless(failure) and _same_job(job, witness.job)))
+
+
+def _nameless(entry: _Entry) -> bool:
+    """Unhashed, with no size and no date: a file a cancelled job never
+    reached, or a folder marker."""
+    return (not _hashed(entry) and entry.size is None
+            and entry.modified is None)
+
+
+def _same_digest(a: _Entry, b: _Entry) -> bool:
+    if a.algorithm != b.algorithm or not a.algorithm:
+        return False
+    try:
+        return get_algorithm(a.algorithm).digests_match(a.digest, b.digest)
+    except (KeyError, ValueError):
+        return False
+
+
+def _add_folders(key: str, into: set[str], stop: str) -> None:
+    """Add every folder above the entry at `key`, up to the history's root.
+    Stops at a folder already there, whose own ancestors were added with it."""
+    folder = os.path.dirname(key)
+    while len(folder) >= len(stop) and folder not in into:
+        into.add(folder)
+        above = os.path.dirname(folder)
+        if above == folder:
+            break
+        folder = above
+
+
+def _folder_listed(folder_key: str, job: str | None,
+                   listings: set[tuple[str, frozenset[str], frozenset[str]]],
+                   ) -> bool:
+    """Whether a later generation of the same job lists the inside of a folder
+    an earlier one could only mark: at least one hashed file under it, and
+    nothing unhashed. Those files are then checked like any other."""
+    if not job:
+        return False
+    folder, name = folder_key.rstrip(os.sep), job.casefold()
+    return any(listed_by == name and folder in hashed_in
+               and folder not in unhashed_in
+               for listed_by, hashed_in, unhashed_in in listings)
 
 def _hashed(entry: _Entry) -> bool:
     return bool(entry.algorithm and entry.digest)
@@ -918,18 +1058,19 @@ def _recorded_at(manifest: Path) -> _dt.datetime | None:
 
 
 def _recorded_job_name(manifest: Path) -> str | None:
-    """The job name a classic manifest records in `creatorinfo/name`.
+    """The job name a manifest records: `creatorinfo/name` in a classic one,
+    the `Job: ` comment in an ASC MHL generation (`ascmhl.job_name_from`).
 
-    ASC MHL's creator info has no field this tool fills with a job name (it
-    records the date, host and tool), so an ASC MHL manifest has none and
-    nothing that depends on job identity can match it.
+    None when it records none. A generation written before the name was
+    recorded, or by another tool, has none, and nothing that depends on job
+    identity can match it.
     """
     try:
         root = ET.parse(manifest).getroot()
     except (OSError, ET.ParseError):
         return None
     if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist":
-        return None
+        return ascmhl_job_name(root)
     name = (root.findtext("creatorinfo/name") or "").strip()
     return name or None
 
@@ -1048,9 +1189,9 @@ def _records_nothing(entry: FileVerdict) -> bool:
     return entry.expected_size is None and entry.expected_modified is None
 
 
-def _same_job(a: VerifyReport, b: VerifyReport) -> bool:
-    """Both manifests name the same job, ignoring case. A manifest with no
-    job name (every ASC MHL one) matches nothing.
+def _same_job(a: str | None, b: str | None) -> bool:
+    """Two recorded job names are the same job, ignoring case. A manifest
+    that records no job name matches nothing.
 
     The names are compared whole. A manifest records the job's own name
     (`Job.recorded_name`), without the `-2` the queue adds to a name that is
@@ -1058,22 +1199,33 @@ def _same_job(a: VerifyReport, b: VerifyReport) -> bool:
     a trailing number off here instead made `Shoot-100` and `Shoot-101` one
     job, and kept a card really called `A001-2` from ever matching its own
     rerun, `A001-2-2`."""
-    if not a.job_name or not b.job_name:
+    if not a or not b:
         return False
-    return a.job_name.casefold() == b.job_name.casefold()
+    return a.casefold() == b.casefold()
 
 
-def _folder_answered(folder_key: str, newer: VerifyReport) -> bool:
-    """Whether `newer` lists files under a folder marker and all of them matched.
+def _folder_answered(folder_key: str, newer: VerifyReport,
+                     counts: Callable[[Path], bool]) -> Path | None:
+    """The manifest that answers a folder marker from `newer`, or None.
 
-    At least one hashed file must match, and nothing it lists under the folder
-    may be anything but a match: an unhashed, missing, mismatched or
-    unreadable entry there means the folder is still not accounted for.
+    Everything `newer` lists under the folder must have matched: an unhashed,
+    missing, mismatched or unreadable entry there means the folder is still
+    not accounted for. And at least one of those files must have been
+    recorded by a manifest that `counts`, that is, one that names the
+    marker's job and was written after it. An ASC MHL report lists files from
+    every generation of its history, so that is asked of each entry's own
+    manifest, which is the one returned.
     """
     prefix = folder_key.rstrip(os.sep) + os.sep
     under = [v for v in newer.verdicts if _entry_key(v.path).startswith(prefix)]
-    return bool(under) and all(v.result is EntryResult.OK and v.expected
-                               for v in under)
+    if not under or not all(v.result is EntryResult.OK and v.expected
+                            for v in under):
+        return None
+    for verdict in under:
+        recorded_in = verdict.recorded_in or newer.manifest
+        if counts(recorded_in):
+            return recorded_in
+    return None
 
 
 def supersede(reports: list[VerifyReport]) -> None:
@@ -1108,11 +1260,12 @@ def supersede(reports: list[VerifyReport]) -> None:
     newer manifest for the same root that lists at least one hashed file under
     that folder, when every entry it lists under the folder matched and none of
     them is unhashed. A marker records no size or date, so here the two
-    manifests must also name the same job (`_same_job`); an ASC MHL manifest
-    records no job name, so its markers are never superseded this way. Only
-    an entry that records no size or date is treated as a marker: a failed
-    *file* records both, and is answered by the same source file or not at
-    all.
+    manifests must also name the same job (`_same_job`); a manifest that
+    records no job name (an ASC MHL generation written before the name was
+    recorded, or by another tool) answers no marker and has none answered.
+    Only an entry that records no size or date is treated as a marker: a
+    failed *file* records both, and is answered by the same source file or
+    not at all.
 
     "Later" is judged entry by entry, by the manifest that *recorded* each
     one. An ASC MHL report carries the entries of every generation of its
@@ -1121,15 +1274,26 @@ def supersede(reports: list[VerifyReport]) -> None:
     generation 1 answer a failure written after it, once any later generation
     existed, and stopped a repair written between two generations from
     answering generation 1's failure. `superseded_by` names the manifest
-    that recorded the answer.
+    that recorded the answer. The job name is read the same way, from the
+    manifest that recorded each entry.
+
+    Entries of one ASC MHL history never answer each other here: that is
+    settled when the history is read, by `_earlier_generation_entries`.
     """
     moments: dict[Path, _dt.datetime | None] = {
         report.manifest: report.recorded_at for report in reports}
+    jobs: dict[Path, str | None] = {
+        report.manifest: report.job_name for report in reports}
 
     def when(manifest: Path) -> _dt.datetime | None:
         if manifest not in moments:
             moments[manifest] = _recorded_at(manifest)
         return moments[manifest]
+
+    def job_of(manifest: Path) -> str | None:
+        if manifest not in jobs:
+            jobs[manifest] = _recorded_job_name(manifest)
+        return jobs[manifest]
 
     for older in reports:
         pending = [v for v in older.verdicts
@@ -1141,24 +1305,27 @@ def supersede(reports: list[VerifyReport]) -> None:
                 continue
             matched = {_entry_key(v.path): v for v in newer.verdicts
                        if v.result is EntryResult.OK and v.expected}
-            same_job = _same_job(older, newer)
             for verdict in pending:
                 if verdict.superseded_by is not None:
                     continue
                 failed_in = verdict.recorded_in or older.manifest
+
+                def same_job_later(manifest: Path, failed_in: Path = failed_in) -> bool:
+                    return (_same_job(job_of(failed_in), job_of(manifest))
+                            and _is_newer(manifest, failed_in, when))
+
                 key = _entry_key(verdict.path)
                 answer = matched.get(key)
                 if answer is not None:
                     answered_in = answer.recorded_in or newer.manifest
-                    if not _is_newer(answered_in, failed_in, when):
-                        continue
-                    if _same_source(verdict, answer) or (
-                            same_job and _records_nothing(verdict)):
+                    if _same_source(verdict, answer):
+                        if _is_newer(answered_in, failed_in, when):
+                            verdict.superseded_by = answered_in
+                    elif _records_nothing(verdict) and same_job_later(answered_in):
                         verdict.superseded_by = answered_in
-                elif (same_job and _records_nothing(verdict)
-                      and _is_newer(newer.manifest, failed_in, when)
-                      and _folder_answered(key, newer)):
-                    verdict.superseded_by = newer.manifest
+                elif _records_nothing(verdict):
+                    verdict.superseded_by = _folder_answered(
+                        key, newer, same_job_later)
 
 
 def verify_tree(root: Path, **options) -> list[VerifyReport]:

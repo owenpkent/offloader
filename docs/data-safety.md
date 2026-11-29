@@ -260,9 +260,8 @@ Supersession runs one way only:
   ordinary way to recover, so such an entry is superseded when the newer
   manifest lists the same path with a hash that matches and both manifests
   name the same job, the rule a folder marker gets below, with the same
-  limit. ASC MHL records no job name, so in an ASC MHL history such an entry
-  keeps failing `verify` after the rerun; the classic manifest of the same
-  jobs is answered.
+  limit. The same holds inside an ASC MHL history, whose generations each
+  record the job name as well, and between a history and a classic manifest.
 - A folder marker (a source folder that could not be listed, or a skipped
   link, recorded as one unhashed entry at the folder's path) is superseded by a
   newer manifest for the same destination root when that manifest lists at
@@ -271,17 +270,18 @@ Supersession runs one way only:
   mismatched or unreadable entry under the folder keeps the marker failing: a
   rerun lists the files inside a folder, never the folder itself, so
   exact-path matching could never clear it. A marker records no size or date,
-  so the job name (MHL 1.1 `creatorinfo/name`) is what ties the rerun to the
-  card. Only an entry that records neither is treated as a marker: a failed
+  so the job name (MHL 1.1 `creatorinfo/name`; in ASC MHL the `Job: ` text
+  in `creatorinfo/comment`) is what ties the rerun to the card. Only an entry that records neither is treated as a marker: a failed
   file records both, and files a later run lists under its path never answer
   it. Names are compared whole, ignoring case. A manifest records the job's
   own name: when the app's queue renames a second entry for a card `A001-2`
   to keep report folders apart, its manifest still says `A001`, so a queued
   retry names the same job as the run it repeats. The suffix is never worked
   back out of a name, since a card can really be called `A001-2` and
-  `Shoot-100` and `Shoot-101` are two jobs. ASC MHL records no job
-  name, so a marker in an ASC MHL history is never superseded and keeps
-  failing `verify` even after a rerun copied the folder. **Limit:** two
+  `Shoot-100` and `Shoot-101` are two jobs. An ASC MHL generation
+  written before the job name was recorded, or by another tool, names no job:
+  a marker or never-reached entry in it is never answered and keeps failing
+  `verify`, and it answers none in other manifests. **Limit:** two
   different cards given the same job name (a naming template without
   `{card}`, or `--name` reused) still clear each other's folder markers and
   never-reached entries; entries that record a size and date are protected
@@ -336,8 +336,19 @@ any generation lists is judged by the latest generation that lists it:
   the same relative path is a later record of the path and no evidence the
   first clip was copied, so the earlier failure is still reported, beside the
   check of the later file. An earlier record with no size or date (a file a
-  cancelled job never reached) has nothing to compare and stays failing; see
-  the limit on job names above.
+  cancelled job never reached, or a folder marker) has nothing of the source
+  to compare, so the job name decides: it is dropped for a later generation
+  that names the same job and lists the path with a hash, or lists hashed
+  files under the folder and nothing unhashed there. Those files are then
+  checked like any other. With no job name on either side it stays failing;
+  see the limit on job names above.
+- The record that answers an earlier failure need not be the latest one. When
+  job A's retry copied a clip and job B later listed the same bytes under its
+  own name, A's failure is still answered by A's retry, because the retry
+  recorded the digest the path is checked against now. A record the latest
+  one disagrees with answers nothing.
+- Failures with no size or date are kept apart by job: two jobs cancelled at
+  the same path are two failures, and each is answered only by its own job.
 - A path whose latest record has a hash is checked against it, missing,
   mismatched and unreadable all failing, even when the newest generation does
   not list it. The verdict names the generation the record came from.
