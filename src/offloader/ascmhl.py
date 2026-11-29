@@ -19,7 +19,6 @@ import glob
 import os
 import platform
 import re
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -339,30 +338,28 @@ def _replace_atomically(element: ET.Element, path: Path) -> None:
     """Write `element` over `path` so a failure leaves the old file as it was.
 
     The bytes go to a temporary file in the same folder, which replaces the
-    target in one step. Its name does not match the manifest pattern.
+    target in one step. Its name does not match the manifest pattern, and it
+    is opened the ordinary way (as `config.write_json` does), so the chain
+    keeps the permissions any other file written here gets: a `mkstemp` file
+    is owner-only, which would lock other users of a shared volume out of it.
     """
-    temporary: str | None = None
+    temporary = path.with_name(path.name + ".tmp")
     try:
         payload = _serialise(element)
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(
-            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-        with os.fdopen(handle, "wb") as stream:
+        with open(temporary, "wb") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        temporary = None
     except OSError as exc:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
         raise ChainUpdateError(
             f"could not write {path.name}, so the existing chain was kept "
             f"and the new generation was not recorded in it: {exc}") from exc
-    finally:
-        if temporary is not None:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
 
 
 def _read_chain(path: Path) -> list[tuple[str, str, str]] | None:
