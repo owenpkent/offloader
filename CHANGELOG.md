@@ -116,6 +116,9 @@ project uses [semantic versioning][semver].
   number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
   leaves the new generation unrecorded, which is a report failure: the job
   reads `Verified, reports failed` and the CLI exits 5.
+- **Documentation claims were corrected to match the code:** the updater's
+  re-hash and its remaining window, verify's eviction warning, what an update
+  closes, the installer's `/D=` handling, and the SBOM's coverage.
 - **`offloader update` reported a feed it could not read as "up to date".**
   Being offline, an HTTP error or rate limit, a redirect off the allowlist and
   malformed JSON all printed "the newest release available" and exited 0, so
