@@ -116,6 +116,67 @@ The chain file identifies each manifest by its C4 ID (SMPTE ST 2114): a SHA-512
 digest in base58, prefixed `c4`, always 90 characters. It is also available as a
 file checksum in its own right — `--hash c4`.
 
+The chain is **append-only**. Each generation's entry is written once, when the
+generation is, and pins that manifest's C4 ID as it stood then. Writing the next
+generation keeps every recorded entry exactly as it is and appends only the
+generations that have none. It does not rehash what is on disk and rewrite the
+record, which would hand a manifest that was edited or bit-rotted a fresh,
+matching C4 and let a deleted one vanish from the chain.
+
+The file is replaced atomically: the new chain is written to a uniquely named
+temporary file in the `ascmhl/` folder, created exclusively so that nothing
+already there is opened, followed or removed, and moved over the old one. A
+failed write (a full disk) leaves the existing chain exactly as it was, and
+only a temporary file this write created is cleaned up. Over an existing
+chain the temporary file is given that chain's access before any content goes
+into it: its owner, group, access list and permission bits on POSIX, its access
+rules on Windows. Permission bits alone do not say who can read a file, so
+copying only those would change the chain's readers whenever the new file's
+group or its folder's defaults differ. The file is never more accessible than
+the chain it replaces, and the chain is readable by the same people afterwards.
+It is created open to its owner alone; on macOS, where an entry a folder hands
+down is granted regardless of those bits, it is created refusing inheritance,
+so it takes nothing from its folder even for a moment. A failure to read an
+access list is an error, never taken to mean there is none.
+When that access cannot be reproduced (on POSIX, a chain owned by another
+user, whose ownership only that user or root can give a file) the update is
+refused, the old chain is kept and the job reports the failure. A new
+history's file gets the ordinary creation mode. On Windows the chain is then replaced with `ReplaceFileW`, which keeps
+the access rules set on the file itself (when the user may write the chain but
+not change its permissions, the update still goes through with the copy of
+the rules made when it began, and a job warning says so). The replace is always given a backup name, so each failure it documents
+leaves the old chain in place or puts it back. Long paths are handled:
+the temporary name is longer than the chain's, and it is opened through the
+extended-length form. A
+new generation's sequence number is above both the highest manifest on disk
+and the highest number the chain records, so a number is never reused, even
+after a generation file is deleted. Numbers are compared by value, so a
+recorded `0002` blocks a file numbered 2; the recorded text is written back
+unchanged. A recorded number that is not an integer is kept as written and
+reported in a warning.
+
+Where the chain and the disk disagree, the entry is kept and the job gets a
+warning, which the terminal prints and the app shows when the job ends (the
+PDF, HTML and CSV reports do not print job warnings):
+
+- a recorded generation's file is missing, or hashes to something other than
+  its recorded C4: the chain no longer matches it;
+- a manifest on disk is not in the chain by name, but its number is already
+  recorded for a different file: the chain is kept as recorded and the file is
+  not added;
+- the chain file is missing while earlier generations exist: a new chain is
+  written for the generations present, and those earlier ones are attested only
+  from now.
+
+When the new generation cannot be recorded at all, because the chain file
+exists but cannot be read (it is left byte for byte as it was) or the
+replacement could not be written, that is a report failure, not a warning: the
+generation file is still listed as written, the job reads
+`Verified, reports failed` and the CLI exits `5`.
+
+`offloader verify` does not read the chain file yet, so a tampered or missing
+generation is reported at write time only; verification does not check it.
+
 ## Verification
 
 `offloader verify` reads ASC MHL histories as well as classic MHL:

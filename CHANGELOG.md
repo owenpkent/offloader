@@ -90,6 +90,32 @@ project uses [semantic versioning][semver].
   compared names with `normcase`, which folds case on Windows only, so a
   copied `a001_Reports/` and a job named `A001` shared one folder on APFS. It
   now uses the flatten collision check's casefolded, NFC-normalized key.
+- **A filename could run as a formula in the CSV report.** A cell starting
+  with `=`, `+`, `-`, `@`, a tab, a carriage return, a line feed or a
+  full-width `=`, `+`, `-` or `@` (a file called
+  `=HYPERLINK(...)`, or media metadata) was evaluated when the CSV was opened
+  in a spreadsheet. Such text cells now carry a leading apostrophe; numbers and
+  the header are unchanged. The `resolve --csv` table gets the same treatment.
+- **The ASC MHL chain file was rebuilt from scratch on every write.** It
+  rehashed whatever generations were on disk, so a generation that had been
+  edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
+  the chain. The chain is now append-only: recorded entries are kept as they
+  were, and a generation that is missing or no longer matches, or a missing
+  chain (rebuilt), adds a job warning. The chain is replaced atomically through
+  a uniquely named, exclusively created temporary file (nothing that already
+  exists is opened or removed), so a failed write keeps the old one. The
+  temporary file is given an existing chain's access before any content: its
+  owner, group, access list and permission bits on POSIX, its access rules on
+  Windows. It is never wider than the chain (on macOS it is created refusing
+  the entries its folder hands down), and the chain is readable by the
+  same people afterwards; where that cannot be reproduced, or an access list
+  cannot be read, the old chain is kept. (On Windows, when the replace may not merge the rules, the update
+  still goes through with the copy of them made when it began, with a
+  warning), and a chain path
+  close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a
+  number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
+  leaves the new generation unrecorded, which is a report failure: the job
+  reads `Verified, reports failed` and the CLI exits 5.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

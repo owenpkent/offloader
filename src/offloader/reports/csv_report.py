@@ -8,6 +8,29 @@ from pathlib import Path
 from ..models import Job
 from ..util import format_file_datetime, format_size, xml_safe
 
+#: First characters a spreadsheet reads as the start of a formula. Tab,
+#: carriage return and line feed are here because Excel strips them before
+#: deciding (OWASP CSV injection guidance). So are the full-width forms of
+#: `=`, `+`, `-` and `@` (U+FF1D, U+FF0B, U+FF0D, U+FF20), which some
+#: spreadsheet locales fold to the ASCII operators.
+_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r", "\n",
+                     "\uFF1D", "\uFF0B", "\uFF0D", "\uFF20")
+
+
+def _neutralise(value: str) -> str:
+    """Stop a spreadsheet evaluating a cell that came off a card.
+
+    A filename, path, job name or metadata value is untrusted, and a file
+    called `=HYPERLINK(...)` becomes a live formula when the CSV is opened.
+    The standard mitigation is a leading apostrophe, which spreadsheets show
+    as text. A script reading the CSV sees the apostrophe.
+
+    Only strings reach here: every column that holds a number is written as
+    an int, or as an unsigned formatted string (fps, duration, size), so no
+    legitimate value starts with a trigger character.
+    """
+    return "'" + value if value.startswith(_FORMULA_TRIGGERS) else value
+
 
 class SafeWriter:
     """A csv.writer that cannot be killed by a filename.
@@ -16,6 +39,9 @@ class SafeWriter:
     a name carrying a lone surrogate raises UnicodeEncodeError mid-row and
     takes the whole report with it. Filtering here covers every column at
     once, and matches what the MHL writer has always done.
+
+    It also neutralises spreadsheet formulas (see `_neutralise`), here rather
+    than per column so no row, present or future, can forget.
     """
 
     def __init__(self, writer) -> None:
@@ -23,7 +49,8 @@ class SafeWriter:
 
     def writerow(self, values) -> None:
         self._writer.writerow(
-            [xml_safe(v) if isinstance(v, str) else v for v in values])
+            [_neutralise(xml_safe(v)) if isinstance(v, str) else v
+             for v in values])
 
 COLUMNS = [
     "File Name",
