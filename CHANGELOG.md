@@ -27,6 +27,69 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A different card's manifest could clear a failed card's entry.** When
+  card A001 failed a clip and card A002 was offloaded into the same root,
+  A002's clip at the same relative path superseded A001's unhashed entry and
+  `verify` passed with A001's clip never copied. An unhashed entry is now
+  superseded only when both entries record the same source size and
+  modification date. A folder marker, or a file a cancelled job never
+  reached, records neither and is superseded only by a manifest naming the
+  same job. Only an entry with no size or date counts as
+  a folder marker. Which entry is later is judged by the manifest that
+  recorded it, not by the newest generation of the history it was read from.
+  A classic manifest now records the job's own name, without the `-2` the
+  app's queue adds to a second entry for the same card, and names are
+  compared whole.
+- **A cancel and rerun left an ASC MHL history failing `verify`.** A file a
+  cancelled job never reached, or a folder that could not be listed, records
+  no size or date, and a generation recorded no job name to tie the rerun to
+  it. Each generation now names its job as `Job: <name>` in
+  `creatorinfo/comment`, and `verify` uses it inside a history and between a
+  history and a classic manifest. A generation written before this names no
+  job, so its entries of that kind still fail.
+- **An ASC MHL history hid what its earlier generations recorded.** `verify`
+  checked only the newest generation, so a clip an earlier card's run had
+  recorded as failed passed once a second card wrote a generation of its own,
+  and files a `--skip-existing` rerun skipped were never re-hashed. A history
+  is now verified as one view: each path is judged by the latest generation
+  that lists it, each file is hashed once, and an earlier generation that
+  cannot be read is an error. An earlier failure is dropped only for a later
+  hashed record of the same source file, so a different card's clip at the
+  same path does not hide it.
+- **`verify` on a folder could pass on files outside it.** A manifest under
+  `D2` listing `D1`'s files by absolute path or `..` made `verify D2` hash
+  `D1` and pass. Given a folder, an entry resolving outside it now fails as
+  `OUTSIDE` and is not read; a manifest named directly is unconfined. An ASC
+  MHL path must always stay inside its history's root.
+- **The source could become its own "verified" copy.** A destination that
+  named the source in another case on a case-insensitive volume
+  (`/Volumes/a001` for `/Volumes/A001`), or a destination folder that was a
+  junction or symlink into the source, put each staging file beside its clip
+  and then replaced the clip with its own copy, and the job read Verified.
+  Destinations are now compared with the source and with each other by
+  identity as well as by resolved path, and every folder a copy is staged in
+  is checked before anything is written there; a file refused this way fails.
+  The ancestors are taken from the effective path, so a sibling destination
+  spelled `card/../backup` is still accepted while the source spelled with
+  `..` is still refused.
+- **A leftover staging file could be certified and then destroyed.** A
+  source file named `*.offloader-partial` (a leftover on a re-offloaded
+  shuttle drive) was copied under that name, where a later file's staging
+  copy could truncate or delete it after it was reported Verified. Such files
+  are no longer copied; each one found by a scan is named in a job warning.
+  A timeline selection entry whose source or requested name carries the
+  suffix fails at every destination with a reason instead of being skipped,
+  so the job cannot read Verified with a chosen file missing.
+- **A job name could put reports outside the destination.** `--name`, the
+  app's job name and the volume label were joined onto each destination as
+  `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere
+  and `a:b` failed on Windows. Every job name is now sanitized by the engine,
+  with a warning when a typed name had to change.
+- **New reports could land in a copied reports folder on macOS.** The check
+  that keeps a job's reports out of a `<name>_Reports` folder being copied
+  compared names with `normcase`, which folds case on Windows only, so a
+  copied `a001_Reports/` and a job named `A001` shared one folder on APFS. It
+  now uses the flatten collision check's casefolded, NFC-normalized key.
 - **A filename could run as a formula in the CSV report.** A cell starting
   with `=`, `+`, `-`, `@`, a tab, a carriage return, a line feed or a
   full-width `=`, `+`, `-` or `@` (a file called

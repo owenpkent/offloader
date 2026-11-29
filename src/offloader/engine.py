@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import braw as braw_mod
-from . import companions, integrity, longpath, sysinfo, thumbs, volumes
+from . import companions, integrity, longpath, naming, sysinfo, thumbs, volumes
 from . import probe as probe_mod
 from . import retry as retry_mod
 from .hashers import get_algorithm, hash_file, new_hasher
@@ -61,6 +61,25 @@ READ_AHEAD = 3
 PARTIAL_SUFFIX = ".offloader-partial"
 
 
+def is_staging_name(name: str) -> bool:
+    """Whether `name` is a staging file's, as a case-insensitive volume sees it.
+
+    Cleanup deletes staging files and promotion replaces them, which is only
+    safe while no real final file can carry the suffix. So a source file named
+    like one is never copied: it is a leftover from an interrupted offload,
+    and copying it would give it a final name that a later file's staging
+    name can equal, to be truncated or deleted after it was reported Verified.
+    Casefolded, like `_collision_key`, because the destination volume may not
+    tell `X.MOV.OFFLOADER-PARTIAL` from the staging name of `x.mov`.
+    """
+    return unicodedata.normalize("NFC", name.casefold()).endswith(PARTIAL_SUFFIX)
+
+
+def _staging_warning(path: Path, consequence: str = "was not copied") -> str:
+    return (f"{path} is a leftover staging file from an interrupted offload "
+            f"(its name ends in {PARTIAL_SUFFIX}) and {consequence}")
+
+
 class _ReaderStopped(Exception):
     """Raised inside the read-ahead thread when the copy stopped under it."""
 
@@ -91,9 +110,20 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
 
     Enforced here rather than in the interface so the CLI, the GUI and any
     library caller are all covered.
+
+    Resolved paths are compared first, and then the directories themselves.
+    `resolve` keeps the case the path was typed in on POSIX, so on a
+    case-insensitive volume (APFS, exFAT) `/Volumes/a001` resolves to a
+    different path from `/Volumes/A001` while naming the same folder, and a
+    junction or mount can alias a folder in ways a path never shows. A
+    destination that does not exist yet is judged by the ancestors that do.
     """
     source = Path(source_root).resolve()
+    source_id = _identity(source_root)
     seen: dict[Path, Path] = {}
+    #: Destination -> (identity of its nearest existing directory, the part
+    #: of it below that directory), for comparing destinations by identity.
+    placed: list[tuple[Path, tuple[int, int], str]] = []
 
     for destination in destinations:
         resolved = Path(destination).resolve()
@@ -114,6 +144,124 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
                 "directory"
             )
         seen[resolved] = Path(destination)
+
+        effective = _real_path(Path(destination))
+        chain = _existing_chain(Path(destination))
+        if source_id is not None:
+            for position, (_, identity) in enumerate(chain):
+                if identity != source_id:
+                    continue
+                if position == 0 and chain[0][0] == effective:
+                    raise UnsafeDestination(
+                        f"destination {destination} is the source {source_root} "
+                        "itself under another name; copying a card onto "
+                        "itself would destroy it"
+                    )
+                raise UnsafeDestination(
+                    f"destination {destination} is inside the source "
+                    f"{source_root}, reached under another name; choose a "
+                    "destination outside it"
+                )
+        if chain:
+            nearest, identity = chain[0]
+            below = effective.relative_to(nearest)
+            # Casefolded: a part that does not exist yet will be created on
+            # the same volume as `nearest`, which may not tell case apart.
+            # Refusing two names that differ only in case is the safe side.
+            tail = _collision_key(below)
+            for other, other_id, other_tail in placed:
+                if other_id == identity and other_tail == tail:
+                    raise UnsafeDestination(
+                        f"destinations {other} and {destination} are the same "
+                        "directory"
+                    )
+            placed.append((Path(destination), identity, tail))
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """(device, file id) of what is at `path`, or None when unknown.
+
+    None when nothing is there, and also when the filesystem reports a file
+    id of 0: some network filesystems do that for everything, and treating
+    every folder on them as the same folder would refuse every offload.
+    """
+    try:
+        info = os.stat(longpath.extended(path))
+    except (OSError, ValueError):
+        return None
+    if not info.st_ino:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _existing_chain(path: Path) -> list[tuple[Path, tuple[int, int]]]:
+    """The effective `path` and each of its ancestors that exists, nearest
+    first, with their identities.
+
+    The chain is built from `_real_path`, so links and `..` parts are already
+    resolved, including in a tail that does not exist yet. Walking the
+    lexical ancestors instead would take `card/../backup` for a path inside
+    `card`. Identity is compared with `stat`, so a folder reached under
+    another case or an alias is still recognised as itself.
+    """
+    effective = _real_path(path)
+    chain: list[tuple[Path, tuple[int, int]]] = []
+    for candidate in (effective, *effective.parents):
+        identity = _identity(candidate)
+        if identity is not None:
+            chain.append((candidate, identity))
+    return chain
+
+
+def _real_path(path: Path) -> Path:
+    """`path` with every link resolved, compared in its ordinary form.
+
+    Resolved through the extended form so a name Win32 would rewrite is
+    resolved as itself, then shortened again so that two paths are compared
+    in the same form whichever of them needed the prefix.
+    """
+    return Path(longpath.shorten_for_display(
+        os.path.realpath(longpath.extended(path))))
+
+
+class _SourceGuard:
+    """Refuses, per target directory, any write into the source tree.
+
+    `assert_safe_destinations` judges each destination *root*. A folder
+    beneath an otherwise safe root can still lead back into the source: a
+    `dst/Clips` that is a junction or symlink to `src/Clips` puts every
+    staging file beside the clip it is a copy of, and promotion then replaces
+    the clip with its own copy. Everything reads Verified and nothing exists
+    off the card. So each directory a copy is about to be staged in is
+    checked, by resolved path and by identity along its existing ancestors,
+    before anything is created in it. Verdicts are cached per directory,
+    since a card's files share a handful of folders.
+    """
+
+    def __init__(self, source_root: Path) -> None:
+        self._root = Path(source_root)
+        self._real = _real_path(source_root)
+        self._identity = _identity(source_root)
+        self._verdicts: dict[Path, str | None] = {}
+
+    def refusal(self, directory: Path) -> str | None:
+        """Why nothing may be written in `directory`, or None."""
+        directory = Path(directory)
+        if directory in self._verdicts:
+            return self._verdicts[directory]
+        verdict: str | None = None
+        real = _real_path(directory)
+        if real == self._real or self._real in real.parents:
+            verdict = (f"refusing to write in {directory}: it leads into the "
+                       f"source {self._root} (it resolves to {real})")
+        elif self._identity is not None:
+            for candidate, identity in _existing_chain(directory):
+                if identity == self._identity:
+                    verdict = (f"refusing to write in {directory}: {candidate} "
+                               f"is the source {self._root} under another name")
+                    break
+        self._verdicts[directory] = verdict
+        return verdict
 
 
 def _collision_key(path: Path) -> str:
@@ -561,6 +709,11 @@ class OffloadOptions:
     #: order. See `order_for_transfer`.
     proxies_first: bool = True
     job_name: str | None = None
+    #: The job's own name when `job_name` was made unique by the queue; see
+    #: `Job.identity`. Leave unset when `job_name` is the name as given.
+    #: Keyword-only, so the fields after it keep the positions they had: a
+    #: caller passing `thumbnail_dir` tenth must not find it has named a job.
+    job_identity: str | None = field(default=None, kw_only=True)
     thumbnail_dir: Path | None = None
     extra_probe: bool = True
     #: The workflow this offload is. `Profile.DATA` is a generic large-data
@@ -641,7 +794,8 @@ def _is_directory_link(path: str) -> bool:
 
 def scan(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES, *,
          errors: list[ScanProblem] | None = None,
-         links: list[Path] | None = None) -> list[Path]:
+         links: list[Path] | None = None,
+         staging: list[Path] | None = None) -> list[Path]:
     """Every file under `root`, sorted, with junk filtered out.
 
     A directory that cannot be listed is appended to `errors` rather than
@@ -657,6 +811,12 @@ def scan(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES, *,
     directory under the alias name. Not entering any of them means the real
     directory is always scanned under its real name. The root is entered even
     when it is itself a link: that is the folder the operator chose.
+
+    A file whose name is a staging file's (`is_staging_name`) is never
+    returned, whatever `excludes` says, and each one is appended to `staging`
+    so the caller can say so. It is left out here rather than in `run()` so
+    every caller (the copy, `rescan`, the app's duplicate-card fingerprint)
+    sees the same file list.
 
     The walk runs on the extended-length form of the root (see `longpath`),
     so a directory whose name Win32 would trim, or one past MAX_PATH, is
@@ -711,8 +871,13 @@ def scan(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES, *,
         dirnames[:] = keep
         for filename in sorted(filenames):
             candidate = here / filename
-            if not is_excluded(candidate, patterns):
-                found.append(candidate)
+            if is_excluded(candidate, patterns):
+                continue
+            if is_staging_name(filename):
+                if staging is not None:
+                    staging.append(candidate)
+                continue
+            found.append(candidate)
     return found
 
 
@@ -824,6 +989,8 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
     src_hasher = new_hasher(algorithm)
     dst_hashers = [new_hasher(algorithm) for _ in targets]
 
+    real_source = Path(longpath.extended(source)).resolve()
+    source_id = _identity(source)
     for target in targets:
         # Last line of defence: opening a target with "wb" truncates it, so a
         # target that *is* the source would destroy the original before a byte
@@ -831,10 +998,20 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
         # before now; refuse anyway rather than trust that it did.
         # Resolved in extended form, so a name Win32 would rewrite is compared
         # as itself and not as whatever its trimmed namesake resolves to.
-        if (Path(longpath.extended(target)).resolve()
-                == Path(longpath.extended(source)).resolve()):
-            raise UnsafeDestination(
-                f"refusing to write {target}: it is the source file")
+        # The final name the staging file will be promoted to is checked as
+        # well: promoting over the source replaces it as surely as truncating
+        # it does. Identity is compared too, because a resolved path keeps the
+        # typed case on POSIX and so misses a case-insensitive alias.
+        candidates = [target]
+        if target.name.endswith(PARTIAL_SUFFIX):
+            candidates.append(
+                target.with_name(target.name[:-len(PARTIAL_SUFFIX)]))
+        for candidate in candidates:
+            if (Path(longpath.extended(candidate)).resolve() == real_source
+                    or (source_id is not None
+                        and _identity(candidate) == source_id)):
+                raise UnsafeDestination(
+                    f"refusing to write {target}: it is the source file")
         longpath.makedirs(target.parent)
 
     chunks: queue.Queue = queue.Queue(maxsize=READ_AHEAD)
@@ -1145,18 +1322,38 @@ def run(source_root: Path, options: OffloadOptions,
     #: A selection is not scanned, so both stay empty for one.
     scan_errors: list[ScanProblem] = []
     links: list[Path] = []
+    #: Files named like a staging file, which are never copied (see
+    #: `is_staging_name`). Reported as warnings; not card content, so they
+    #: neither fail the job nor get a manifest entry.
+    staging: list[Path] = []
+    #: Selected files refused before any write because a name they would
+    #: carry is reserved for staging files. Source -> reason.
+    reserved: dict[Path, str] = {}
 
     if options.selection is not None:
         assert_selection_is_safe(options.selection, dest_roots)
-        files = [Path(entry.source) for entry in options.selection]
+        selection = list(options.selection)
+        for entry in selection:
+            # The final name too: a selector chose it, and it is the name that
+            # must never carry the suffix. An explicit choice is never dropped
+            # silently: the entry stays in the job and fails at every
+            # destination, through the same path as a refused folder.
+            if (is_staging_name(Path(entry.source).name)
+                    or is_staging_name(Path(entry.relative).name)):
+                reserved[Path(entry.source)] = (
+                    "not copied: the name is reserved for this tool's own "
+                    f"staging files ({PARTIAL_SUFFIX}), so nothing was written"
+                )
+        files = [Path(entry.source) for entry in selection]
         seen = {os.path.normcase(str(p)) for p in files}
         if len(seen) != len(files):
             raise ValueError("selection lists the same source file twice")
-        relatives = {Path(e.source): Path(e.relative) for e in options.selection}
-        roots = {Path(e.source): Path(e.root) for e in options.selection}
+        relatives = {Path(e.source): Path(e.relative) for e in selection}
+        roots = {Path(e.source): Path(e.root) for e in selection}
     else:
         assert_safe_destinations(source_root, dest_roots)
-        files = scan(source_root, options.excludes, errors=scan_errors, links=links)
+        files = scan(source_root, options.excludes, errors=scan_errors,
+                     links=links, staging=staging)
         roots = {}
 
     assert_no_destination_collisions(files, source_root, dest_roots,
@@ -1183,19 +1380,17 @@ def run(source_root: Path, options: OffloadOptions,
             options.proxies_first and options.profile.probes_media)
 
     host = sysinfo.collect()
+    # A selection names its job after the timeline it came from, and a
+    # timeline is a file: ".xml" in a report header helps nobody.
+    name, renamed = _job_name(options.job_name, source_root, use_stem=True)
     job = Job(
-        # A selection names its job after the timeline it came from, and a
-        # timeline is a file: ".xml" in a report header helps nobody. A card
-        # offloaded from its root has no folder name; its volume label is what
-        # the operator calls it.
-        name=(options.job_name
-              or (source_root.stem if source_root.is_file() else source_root.name)
-              or volumes.volume_label(source_root) or "Offload"),
+        name=name,
         source_root=source_root,
         destination_roots=dest_roots,
         verification=options.verification,
         profile=options.profile,
         hash_label=algorithm.label,
+        identity=options.job_identity,
         started=_dt.datetime.now(),
         os_version=host.os_version,
         processors=host.processors,
@@ -1205,6 +1400,8 @@ def run(source_root: Path, options: OffloadOptions,
         preserve_structure=options.preserve_structure,
         selection_relatives=dict(relatives or {}),
     )
+    if renamed:
+        job.warnings.append(renamed)
 
     for problem in scan_errors:
         counters.errors.append(problem.describe())
@@ -1217,6 +1414,8 @@ def run(source_root: Path, options: OffloadOptions,
             f"{link} is a symbolic link or junction and was not followed, so "
             "nothing under it was copied; offload its target directly if it "
             "is needed")
+    for path in staging:
+        job.warnings.append(_staging_warning(path))
 
     job.report_dir_name = choose_report_folder(
         job.name, files, source_root, dest_roots, options.preserve_structure,
@@ -1250,6 +1449,12 @@ def run(source_root: Path, options: OffloadOptions,
     # One memo per job: the first clip of a suffix this ffmpeg cannot decode
     # pays the failed extraction, the remaining clips skip it.
     thumb_memo = thumbs.DecoderMemo()
+
+    # A card is one tree, and nothing may be written anywhere in it. A
+    # selection's source is a label (often a timeline file), and its search
+    # roots may legitimately hold the destination, so it relies on
+    # `assert_selection_is_safe` and on `_copy_fanout`'s own check instead.
+    guard = _SourceGuard(source_root) if options.selection is None else None
 
     for index, source in enumerate(transfer):
         # Between files is the cheapest place to honour a pause or cancel.
@@ -1307,6 +1512,30 @@ def run(source_root: Path, options: OffloadOptions,
                            0, stat.st_size,
                            counters.job_bytes_done, counters.job_bytes_total))
 
+        # Before the skip check as well as the copy: a destination file that
+        # is really the source matches it on size, and would be reported as
+        # present at the destination.
+        refusals = ([guard.refusal(target.parent) for target in targets]
+                    if guard is not None else [])
+        if source in reserved:
+            refusals = [reserved[source]] * len(targets)
+        if any(refusals):
+            # The whole file, not just the refused destination: the fan-out
+            # writes every destination in one pass, and the job is a
+            # misconfiguration that reads Failed either way. Nothing has been
+            # created, so there is nothing to clean up.
+            refused = next(reason for reason in refusals if reason)
+            counters.errors.append(f"{source}: {refused}")
+            for root, target, reason in zip(dest_roots, targets, refusals,
+                                            strict=True):
+                entry.destinations.append(Destination(
+                    root=root, path=target, status=FileStatus.FAILED,
+                    error=reason or ("not copied, because another destination "
+                                     f"for this file was refused: {refused}")))
+            counters.job_bytes_done += stat.st_size
+            job.files.append(entry)
+            continue
+
         if options.skip_existing and all(
             _size_or_none(t) == stat.st_size for t in targets
         ):
@@ -1327,6 +1556,12 @@ def run(source_root: Path, options: OffloadOptions,
         # Write under a temporary name and only rename once the copy is proven.
         # An existing good file at the destination is never opened, so a failed
         # or interrupted attempt cannot take it down with it.
+        # A file already at the staging name is this tool's own leftover from
+        # a run that was killed mid-copy, and is overwritten: nothing with
+        # the suffix is ever copied from a source (`is_staging_name`), so no
+        # real file can be sitting there, and leaving leftovers in place
+        # would strand a card's worth of dead bytes on the destination after
+        # every crash.
         partials = [t.with_name(t.name + PARTIAL_SUFFIX) for t in targets]
 
         bytes_at_start = counters.job_bytes_done
@@ -1642,6 +1877,38 @@ def _size_or_zero(path: Path) -> int:
     return _size_or_none(path) or 0
 
 
+def _job_name(given: str | None, source_root: Path, *,
+              use_stem: bool) -> tuple[str, str | None]:
+    """The job's name, safe to use as a folder name, and a warning when an
+    explicitly given name had to change.
+
+    The name becomes `<name>_Reports`, joined onto every destination root, so
+    it has to be one plain folder name whatever its origin. `--name` and the
+    app's job name are typed; the fallbacks are the source folder's name and
+    the volume label, which is untrusted removable-media metadata. Unsanitized,
+    `..\\..\\X` or `a/b` put the reports outside the destination, and `a:b`
+    or a trailing dot fails on Windows. Only the app's naming templates used
+    to go through `naming.sanitize`; every name does now.
+
+    `use_stem` names a job after a file source (a timeline) without its
+    extension. A card offloaded from its root has no folder name; its volume
+    label is what the operator calls it.
+    """
+    if given:
+        name = naming.sanitize(given)
+        if name == given:
+            return name, None
+        return name, (
+            f"the job name {given!r} cannot be used as a folder name as typed "
+            "(it holds a path separator or a character, or a leading or "
+            "trailing space or dot, that a destination may reject), so this "
+            f"job is named {name!r} and its reports are under that name")
+    fallback = ((source_root.stem if use_stem and source_root.is_file()
+                 else source_root.name)
+                or volumes.volume_label(source_root) or "Offload")
+    return naming.sanitize(fallback), None
+
+
 def choose_report_folder(name: str, files: Sequence[Path], source_root: Path,
                          dest_roots: Sequence[Path], preserve_structure: bool,
                          relatives: dict[Path, Path] | None = None) -> str:
@@ -1669,11 +1936,14 @@ def choose_report_folder(name: str, files: Sequence[Path], source_root: Path,
                 first = source.name
         else:
             first = source.name
-        claimed.add(os.path.normcase(first))
+        # The collision check's key, not `normcase`, which is a no-op on
+        # POSIX: a copied `a001_Reports/` and a job named `A001` are one
+        # folder on APFS or exFAT, whatever the source volume thought.
+        claimed.add(_collision_key(Path(first)))
 
     base = f"{name}_Reports"
     candidate, number = base, 1
-    while (os.path.normcase(candidate) in claimed
+    while (_collision_key(Path(candidate)) in claimed
            or any(longpath.exists(Path(root) / candidate) for root in dest_roots)):
         number += 1
         candidate = f"{base}-{number}"
@@ -1766,20 +2036,21 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
     source_root = Path(source_root)
     scan_errors: list[ScanProblem] = []
     links: list[Path] = []
-    files = scan(source_root, options.excludes, errors=scan_errors, links=links)
+    staging: list[Path] = []
+    files = scan(source_root, options.excludes, errors=scan_errors, links=links,
+                 staging=staging)
     algorithm = get_algorithm(options.algorithm)
     host = sysinfo.collect()
 
+    name, renamed = _job_name(options.job_name, source_root, use_stem=False)
     job = Job(
-        # A card offloaded from its root has no folder name; its volume
-        # label is what the operator calls it.
-        name=(options.job_name or source_root.name
-              or volumes.volume_label(source_root) or "Offload"),
+        name=name,
         source_root=source_root,
         destination_roots=[Path(d) for d in destination_roots] or [source_root],
         verification=options.verification,
         profile=options.profile,
         hash_label=algorithm.label,
+        identity=options.job_identity,
         started=_dt.datetime.now(),
         os_version=host.os_version,
         processors=host.processors,
@@ -1787,10 +2058,14 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         scan_errors=scan_errors,
         preserve_structure=options.preserve_structure,
     )
+    if renamed:
+        job.warnings.append(renamed)
     for link in links:
         scan_errors.append(ScanProblem(link, "not followed", link=True))
         job.warnings.append(
             f"{link} is a symbolic link or junction and was not followed")
+    for path in staging:
+        job.warnings.append(_staging_warning(path, "was left out of this report"))
     thumb_dir = options.thumbnail_dir or (source_root / f"{job.name}_Reports" / "thumbs")
     thumb_memo = thumbs.DecoderMemo()
     total = sum(_size_or_zero(p) for p in files)

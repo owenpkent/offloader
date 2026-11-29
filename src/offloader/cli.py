@@ -617,6 +617,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     from . import verify as verify_mod
 
     target = Path(args.path)
+    # A folder is a claim about that folder, so every entry must stay inside
+    # it: a manifest found there that lists files elsewhere cannot pass it.
+    # A manifest named directly is taken at its word.
+    confine_to = None if target.is_file() else target
     if target.is_file():
         manifests = [target]
     else:
@@ -637,7 +641,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     for manifest in manifests:
         try:
             reports.append(verify_mod.verify_manifest(
-                manifest, progress=progress, bypass_cache=not args.allow_cache))
+                manifest, progress=progress, bypass_cache=not args.allow_cache,
+                confine_to=confine_to))
         except Exception as exc:
             print(f"error: could not read {manifest}: {exc}", file=sys.stderr)
             worst = max(worst, 2)

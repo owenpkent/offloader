@@ -252,9 +252,11 @@ destination, including any that failed (recorded with no checksum when none
 could be taken), so a destination missing a clip fails here; every manifest
 under the folder is checked, earlier runs' included. An entry a failed run could
 not hash is reported as superseded, and stops failing, once a newer manifest for
-the same destination lists that file with a hash that still matches; a hashed
-entry is never superseded. See
+the same destination lists that file with a hash that still matches and the
+same source size and modification date; a hashed entry is never superseded. See
 [`docs/data-safety.md`](docs/data-safety.md#a-manifest-lists-what-did-not-arrive).
+Given a folder, an entry pointing outside it fails as `OUTSIDE` and is not read;
+name the manifest file to verify it wherever its paths point.
 `--allow-cache` skips the page-cache eviction: faster, and may verify memory
 rather than the device.
 
@@ -546,7 +548,9 @@ The short version:
   by the engine, so the CLI, GUI and library callers cannot disagree about it.
 - Files are written under a `.offloader-partial` name and only moved into place
   once complete and verified. A failed or interrupted copy never damages what
-  was already there and never leaves a plausible-looking filename.
+  was already there and never leaves a plausible-looking filename. A source
+  file already named like that is a leftover, and is reported rather than
+  copied.
 - `--verify full` evicts each file from the page cache before reading it back,
   because a read straight after a write is otherwise served from memory and
   proves nothing about the device.

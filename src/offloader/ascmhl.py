@@ -50,6 +50,31 @@ ACTION_FAILED = "failed"
 
 _MANIFEST_PATTERN = re.compile(r"^(\d{4,})_.*\.mhl$", re.IGNORECASE)
 
+#: How a generation names the job that wrote it, in `creatorinfo/comment`.
+#: The schema has no field for a job; `comment` is its free-text one. `verify`
+#: reads the name back, because it is the only thing that ties a rerun to an
+#: entry that records no size or date (a file a cancelled job never reached,
+#: a folder that could not be listed).
+JOB_COMMENT_PREFIX = "Job: "
+
+
+def job_name_from(root: ET.Element) -> str | None:
+    """The job name an ASC MHL generation records, or None.
+
+    None for a manifest another tool wrote, or one written before the name
+    was recorded. `comment` is ordinary free text, and an operator of some
+    other exporter may well have typed `Job: A001` into it, so the convention
+    is only read from a generation whose `creatorinfo/tool` is this tool. A
+    comment that does not start with the prefix is never taken for a name.
+    """
+    creator = f"{{{NAMESPACE}}}creatorinfo/{{{NAMESPACE}}}"
+    if (root.findtext(f"{creator}tool") or "").strip() != PRODUCT_NAME:
+        return None
+    text = root.findtext(f"{creator}comment") or ""
+    if not text.startswith(JOB_COMMENT_PREFIX):
+        return None
+    return text[len(JOB_COMMENT_PREFIX):].strip() or None
+
 
 def _utc(when: _dt.datetime | float) -> _dt.datetime:
     if isinstance(when, (int, float)):
@@ -1024,6 +1049,11 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
     ET.SubElement(creator, "creationdate").text = _iso(moment)
     ET.SubElement(creator, "hostname").text = platform.node()
     ET.SubElement(creator, "tool", {"version": __version__}).text = PRODUCT_NAME
+    if job.recorded_name and job.recorded_name.strip():
+        # After `tool`, where the schema's sequence puts it. The job's own
+        # name, not the queue's `-2` variant of it: `Job.recorded_name`.
+        ET.SubElement(creator, "comment").text = (
+            JOB_COMMENT_PREFIX + job.recorded_name)
 
     info = ET.SubElement(manifest, "processinfo")
     ET.SubElement(info, "process").text = process

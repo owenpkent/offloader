@@ -179,6 +179,9 @@ def test_auto_naming_avoids_collisions(qapp, controller, source_tree, tmp_path):
 
     assert first.name == source_tree.name
     assert second.name != first.name
+    # Two entries for one card are still one job, and say so in the manifest.
+    assert first.identity == second.identity == source_tree.name
+    assert controller.enqueue(source_tree, preset, "Given").identity == "Given"
 
 
 def test_a_failing_job_surfaces_its_error(qapp, controller, source_tree, tmp_path):
