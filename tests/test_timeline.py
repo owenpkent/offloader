@@ -748,3 +748,23 @@ def test_two_spellings_of_one_path_are_one_reference(tmp_path: Path):
     assert reference.name == "A001_C001.mp4"
     assert ".." not in reference.target.parts
     assert reference.uses == 3
+
+def test_resolve_csv_survives_a_filename_with_a_lone_surrogate(tmp_path: Path):
+    """A name off a POSIX filesystem can carry lone surrogates; the strict
+    UTF-8 stream used to raise partway through the file."""
+    from offloader import cli
+    from offloader.timeline import Report, Resolution, Status
+
+    bad = "clip\udcff.mov"
+    reference = Reference(name=bad, target=Path("/x") / bad, uses=1)
+    report = Report(timeline=Path("cut.xml"), search_roots=[],
+                    resolutions=[Resolution(reference, Status.MISSING,
+                                            note=f"not at {bad}")])
+    out = tmp_path / "out" / "resolve.csv"
+
+    cli._write_resolution_csv(report, out)
+
+    rows = list(csv.reader(out.open(encoding="utf-8", newline="")))
+    assert len(rows) == 2
+    assert rows[1][0].startswith("clip") and rows[1][0].endswith(".mov")
+    assert rows[1][1] == "missing"

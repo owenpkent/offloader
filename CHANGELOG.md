@@ -281,6 +281,10 @@ project uses [semantic versioning][semver].
   `file:///E:/Media/../Archive/a.mov` kept its `..` into the mirrored
   destination path and the whole job was refused as escaping it, and one file
   reached by two spellings counted as two references.
+- **`resolve --csv` could die on an unusual filename.** It wrote names and
+  paths through a bare CSV writer, so a name with a lone surrogate raised
+  `UnicodeEncodeError` partway through the file. It now uses the same
+  filtering as the job CSV report.
 
 ### Added
 

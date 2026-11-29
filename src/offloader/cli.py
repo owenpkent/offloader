@@ -13,6 +13,7 @@ from . import PRODUCT_NAME, __version__, engine, hashers, longpath, probe, retry
 from . import timeline as timeline_mod
 from .models import FileStatus, Job, Profile, VerificationMode
 from .reports import WRITERS, paperwork
+from .reports.csv_report import SafeWriter
 from .util import format_elapsed, format_size
 
 #: Filenames written inside "<name>_Reports/", matching the reference layout.
@@ -444,7 +445,9 @@ def _write_resolution_csv(report: timeline_mod.Report, path: Path) -> None:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
+        # The same filtering the job CSV applies: a name with a lone surrogate
+        # must not abort the file partway through.
+        writer = SafeWriter(csv.writer(handle))
         writer.writerow(["file", "status", "uses", "timeline_path",
                          "location", "other_candidates", "note"])
         for r in report.resolutions:
