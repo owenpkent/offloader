@@ -718,17 +718,115 @@ def test_a_cancel_lands_during_the_backoff_not_after_it(tmp_path: Path,
     timer.start()
     started = time.monotonic()
     try:
-        engine.run(card, _options(
+        result = [engine.run(card, _options(
             tmp_path, retry=retry.RetryPolicy(attempts=3, delay=10)),
-            control=control)
+            control=control)]
     finally:
         timer.cancel()
         monkeypatch.undo()
     elapsed = time.monotonic() - started
 
+    job = result[0]
     assert elapsed < 5, f"the cancel waited out the backoff ({elapsed:.1f}s)"
+    assert job.cancelled, "a cancel was turned into something else"
     assert log.count(4096) == 1, f"an attempt was spent after the cancel: {log}"
     assert list((tmp_path / "dest").rglob(f"*{engine.PARTIAL_SUFFIX}")) == []
+def _patch_failing_write(monkeypatch, card: Path, after: float) -> None:
+    """Make the first write to a destination fail with ENOSPC after `after`
+    seconds, so the consumer fails while the reader is mid-backoff."""
+    real_open = builtins.open
+
+    class _FailingWriter:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            time.sleep(after)
+            raise _os_error(errno.ENOSPC)
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._handle.close()
+
+    def flaky_open(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if "w" in str(mode) and "b" in str(mode):
+            try:
+                inside = Path(path).resolve().is_relative_to(card.resolve())
+            except (OSError, ValueError):
+                inside = False
+            if not inside:
+                return _FailingWriter(handle)
+        return handle
+
+    monkeypatch.setattr(builtins, "open", flaky_open)
+
+
+def test_a_consumer_failure_ends_the_reader_backoff_without_more_reads(
+    tmp_path: Path, monkeypatch
+):
+    """When the write side fails while the reader is backing off, the reader
+    must stop rather than go on to further reopen-and-read attempts against a
+    failing card, and the job must report the write failure promptly."""
+    monkeypatch.setattr(engine, "CHUNK_SIZE", 4096)
+    card, _payload = _chunked_card(tmp_path, 3)
+    log: list[int] = []
+    _patch_bad_sector(monkeypatch, card, log, {"n": 0}, offset=4096, times=99)
+    _patch_failing_write(monkeypatch, card, after=0.5)
+
+    started = time.monotonic()
+    try:
+        job = engine.run(card, _options(
+            tmp_path, retry=retry.RetryPolicy(attempts=3, delay=10)))
+    finally:
+        monkeypatch.undo()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5, f"the job waited out the backoff ({elapsed:.1f}s)"
+    assert log.count(4096) == 1, f"the reader went on reading: {log}"
+    assert job.final_status != "Verified"
+    errors = [d.error or "" for f in job.files for d in f.destinations]
+    assert any("Errno 28" in e for e in errors), errors
+    assert list((tmp_path / "dest").rglob(f"*{engine.PARTIAL_SUFFIX}")) == []
+
+
+def test_a_pause_during_the_backoff_does_not_hold_up_a_failing_job(
+    tmp_path: Path, monkeypatch
+):
+    """`checkpoint` blocks on the resume event, which ignores the stop event.
+    A job paused mid-backoff whose consumer then fails must still finish."""
+    monkeypatch.setattr(engine, "CHUNK_SIZE", 4096)
+    card, _payload = _chunked_card(tmp_path, 3)
+    log: list[int] = []
+    _patch_bad_sector(monkeypatch, card, log, {"n": 0}, offset=4096, times=99)
+    _patch_failing_write(monkeypatch, card, after=1.0)
+
+    control = engine.JobControl()
+    timer = threading.Timer(0.3, control.pause)
+    timer.start()
+    result: list = []
+    worker = threading.Thread(target=lambda: result.append(engine.run(
+        card, _options(tmp_path, retry=retry.RetryPolicy(attempts=3, delay=10)),
+        control=control)), daemon=True)
+    worker.start()
+    worker.join(timeout=15)
+    hung = worker.is_alive()
+    control.resume()
+    control.cancel()
+    worker.join(timeout=5)
+    timer.cancel()
+    monkeypatch.undo()
+
+    assert not hung, "the job stayed paused after the consumer failed"
+    assert result[0].final_status != "Verified"
+    assert log.count(4096) == 1, f"the reader went on reading: {log}"
+
+
 # ------------------------------------------------- cancel during a retry wait
 
 
@@ -781,3 +879,24 @@ def test_cancel_interrupts_a_whole_file_retry_wait(tmp_path: Path, monkeypatch):
     assert elapsed < 10
     assert job.cancelled
     assert not (tmp_path / "dest" / "A001_C001.mov").exists()
+
+
+@pytest.mark.parametrize("delay, backoff", [
+    (float("inf"), 1.5),
+    (1e999, 1.5),
+    (2.0, float("inf")),
+    (1e300, 1e300),
+    (0.0, float("inf")),
+])
+def test_infinite_waits_are_capped(delay, backoff):
+    """`max(0.0, inf)` is inf, so `Infinity` or `1e999` in presets.json (and a
+    delay times backoff that overflows to inf) slipped past the cap and
+    `time.sleep(inf)` hung the transfer."""
+    policy = retry.RetryPolicy(attempts=6, delay=delay, backoff=backoff)
+    waits = [policy.wait_before(n) for n in range(1, 7)]
+    assert all(0.0 <= w <= retry._MAX_WAIT for w in waits), waits
+
+
+def test_a_nan_wait_is_treated_as_no_wait():
+    policy = retry.RetryPolicy(attempts=3, delay=float("nan"), backoff=float("nan"))
+    assert [policy.wait_before(n) for n in (1, 2, 3)] == [0.0, 0.0, 0.0]
