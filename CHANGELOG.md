@@ -32,9 +32,9 @@ project uses [semantic versioning][semver].
   A002's clip at the same relative path superseded A001's unhashed entry and
   `verify` passed with A001's clip never copied. An unhashed entry is now
   superseded only when both entries record the same source size and
-  modification date. A folder marker, which records neither, is superseded
-  only by a manifest naming the same job; ASC MHL records no job name, so
-  its markers are never superseded.
+  modification date. A folder marker, or a file a cancelled job never
+  reached, records neither and is superseded only by a manifest naming the
+  same job; ASC MHL records no job name, so its markers are never superseded.
 - **An ASC MHL history hid what its earlier generations recorded.** `verify`
   checked only the newest generation, so a clip an earlier card's run had
   recorded as failed passed once a second card wrote a generation of its own,

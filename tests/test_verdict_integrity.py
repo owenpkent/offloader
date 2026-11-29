@@ -11,6 +11,7 @@ something else.
 
 from __future__ import annotations
 
+import datetime as _dt
 import os
 import platform
 import subprocess
@@ -921,6 +922,63 @@ def test_an_unhashed_entry_is_superseded_only_by_the_same_source_file(
     report = _report_for(verify.verify_tree(dest), older)
     assert report.passed is passes
     assert bool(report.superseded) is passes
+
+
+@pytest.mark.parametrize(
+    "older_name, newer_name, passes",
+    [
+        ("A001", "A001", True),
+        ("A001", "A001-2", True),        # the queue's name for the rerun
+        ("A001", "A002", False),         # another card's clip at this path
+        ("Shoot-003", "Shoot-004", False),   # `{index}`, not a rerun suffix
+        (None, "A001", False),
+        ("A001", None, False),
+    ])
+def test_a_file_a_cancelled_job_never_reached_is_superseded_by_the_same_job(
+        tmp_path, older_name, newer_name, passes):
+    """A cancelled job lists the files it never reached with no hash, size or
+    date. Requiring a size and date to match left those entries failing
+    `verify` on the folder for good, after the rerun had copied every one.
+    With nothing of the source recorded, the job name is what ties the two."""
+    dest = tmp_path / "dst"
+    clip = dest / "Clips" / "C0001.MXF"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(os.urandom(3000))
+    relative = "../Clips/C0001.MXF"
+    older = _classic_manifest(dest / "A001_Reports" / "JobReport.mhl", EARLIER,
+                              {relative: None}, size=None, modified=None,
+                              name=older_name)
+    _classic_manifest(dest / "A001_Reports-2" / "JobReport.mhl", SAME,
+                      {relative: hash_file(clip, "xxh3-64")}, name=newer_name)
+
+    report = _report_for(verify.verify_tree(dest), older)
+    assert report.passed is passes
+    assert bool(report.superseded) is passes
+
+
+def test_cancel_then_rerun_leaves_the_folder_verified(tmp_path):
+    """End to end with the real writer: the manifest of a job cancelled before
+    its second file is answered by the rerun's, and the folder passes."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000),
+                            "C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    cancelled = engine.run(card, _options(dest))
+    # What a cancel before C002 leaves behind: no destination record for it,
+    # and the file itself absent.
+    reached = [f for f in cancelled.files if f.source.name == "C001.mov"]
+    cancelled.not_attempted = [card / "C002.mov"]
+    cancelled.files = reached
+    (dest / "C002.mov").unlink()
+    first = write_mhl(cancelled, dest / "A001_Reports" / "JobReport.mhl")
+    assert not _report_for(verify.verify_tree(dest), first).passed
+
+    rerun = engine.run(card, _options(dest))
+    rerun.finished = cancelled.finished + _dt.timedelta(seconds=5)
+    write_mhl(rerun, dest / "A001_Reports-2" / "JobReport.mhl")
+
+    reports = verify.verify_tree(dest)
+    assert all(report.passed for report in reports)
+    assert [v.path.name for v in _report_for(reports, first).superseded] == ["C002.mov"]
 
 
 @pytest.mark.parametrize(

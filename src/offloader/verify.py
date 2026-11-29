@@ -987,6 +987,16 @@ def _same_source(older: FileVerdict, newer: FileVerdict) -> bool:
             and _same_instant(older.expected_modified, newer.expected_modified))
 
 
+def _records_nothing(entry: FileVerdict) -> bool:
+    """An entry with neither a size nor a modification date.
+
+    That is how a file a cancelled job never reached is written: the job knew
+    its path and nothing else. There is no source fact to compare, so only
+    the job name can tie a rerun's entry to it; see `supersede`.
+    """
+    return entry.expected_size is None and entry.expected_modified is None
+
+
 def _same_job(a: VerifyReport, b: VerifyReport) -> bool:
     """Both manifests name the same job, ignoring case and the `-2` suffix
     the naming adds when a name is already taken. A manifest with no job name
@@ -1023,7 +1033,12 @@ def supersede(reports: list[VerifyReport]) -> None:
     source file, so they are what ties the entries to one card: without them
     card A002's clip would answer card A001's failed clip at the same relative
     path, and the tree would pass with A001's clip never copied. An entry
-    missing either value is not superseded.
+    that records one of the two and not the other is not superseded.
+
+    An entry that records neither is a file a cancelled job never reached.
+    Cancel and rerun is the ordinary way to recover, so that entry is answered
+    by a matching file in a newer manifest that names the same job
+    (`_same_job`), the same rule a folder marker gets below.
 
     A hashed entry is never superseded, so a copy corrupted since an earlier
     run cannot hide behind a later manifest; and an unhashed entry never
@@ -1058,6 +1073,9 @@ def supersede(reports: list[VerifyReport]) -> None:
                 key = _entry_key(verdict.path)
                 answer = matched.get(key)
                 if answer is not None and _same_source(verdict, answer):
+                    verdict.superseded_by = newer.manifest
+                elif (answer is not None and same_job
+                      and _records_nothing(verdict)):
                     verdict.superseded_by = newer.manifest
                 elif same_job and _folder_answered(key, newer):
                     verdict.superseded_by = newer.manifest

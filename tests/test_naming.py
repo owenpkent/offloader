@@ -55,6 +55,10 @@ def test_base_name_removes_exactly_the_suffix_build_appends():
     assert naming.base_name("A001-1") == "A001-1"
     assert naming.base_name("A001-0") == "A001-0"
     assert naming.base_name("Roll_003") == "Roll_003"
+    assert naming.base_name("A001-10") == "A001"
+    # `{index}` is zero-padded and `build`'s suffix never is, so two jobs
+    # from an indexed template are not one job.
+    assert naming.base_name("Shoot-003") == "Shoot-003"
     assert naming.base_name("-2") == "-2"
 
 
