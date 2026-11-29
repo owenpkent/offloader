@@ -177,6 +177,11 @@ def probe(path: Path, timeout: float = 30.0) -> MediaInfo:
         return MediaInfo()
 
 
+def _labelled_timecode(tc: str) -> str:
+    """A tag's timecode with its drop-frame label: `;` means DF, else NDF."""
+    return f"{tc} NDF" if ";" not in tc else f"{tc.replace(';', ':')} DF"
+
+
 def _probe(path: Path, timeout: float) -> MediaInfo:
     path = Path(path)
     if path.suffix.lower() == ".braw":
@@ -273,7 +278,7 @@ def _build(data: dict) -> MediaInfo:
             )
         )
         if tc:
-            info.timecode = f"{tc} NDF" if ";" not in tc else f"{tc.replace(';', ':')} DF"
+            info.timecode = _labelled_timecode(tc)
         elif info.fps:
             info.timecode = format_timecode(0, info.fps)
 
@@ -307,7 +312,7 @@ def _build(data: dict) -> MediaInfo:
         rate = info.audio_tracks[0].sample_rate_hz
         reference = _as_int(tags.get("time_reference"))
         if explicit:
-            info.timecode = explicit
+            info.timecode = _labelled_timecode(explicit)
         elif reference is not None and rate:
             info.timecode = format_clock(reference / rate)
 

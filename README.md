@@ -264,7 +264,7 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   Files` cell becomes `Audio Files`. `Video Files: 0` is the one number on such
   a page that tells the reader nothing.
 - **The format line has no picture in it.** A sound file's line shows its
-  container (for example `WAV`) with no resolution, codec or frame rate, and
+  container (`WAVE`) with no resolution, codec or frame rate, and
   the audio detail (`LINEAR PCM   48 kHz   24-bit`) sits on the track line. A
   clip's audio line is left exactly as the reference renders it, so picture
   reports still match ShotPut digit for digit. See
