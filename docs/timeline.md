@@ -90,8 +90,8 @@ ignore the code.
 
 A job cancelled with `offloader control PATH --cancel` exits 130, the same as
 Ctrl+C, and its summary says how many files were not attempted. A failed file
-still exits 1. Exit 4 is the code for any incomplete job (an empty source or an
-all-skipped rerun as well); the full table is in the README.
+still exits 1. Exit 4 is the code for any incomplete job (an empty source, or
+a rerun that skipped any file, as well); the full table is in the README.
 
 ## Why `ambiguous` refuses instead of choosing
 

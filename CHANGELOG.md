@@ -168,13 +168,14 @@ project uses [semantic versioning][semver].
 - **A folder marker in a failed run's manifest could never be superseded.** A
   rerun lists the files inside a folder that could not be listed, never the
   folder, so the marker kept failing `verify`. A newer manifest now supersedes
-  it when it lists at least one hashed file under the folder and everything it
-  lists there matched.
+  it when it lists at least one hashed file under the folder, everything it
+  lists there matched, and both manifests name the same job.
 
 - **`--verify none` read "Copied" for a run that copied nothing.** An empty
   source, or a rerun where every file was skipped on size alone, exited `0`.
-  Under `none`, "Copied" now needs at least one file actually copied; the rest
-  are Incomplete (exit `4`), as in the verified modes.
+  Under `none`, "Copied" now needs every file actually copied and at least
+  one file in the job; an empty source, or any file skipped on size alone,
+  reads Incomplete (exit `4`), as in the verified modes.
 
 - **An infinite retry wait was never capped.** `Infinity` or `1e999` in
   presets.json, or a delay times backoff that overflowed, survived the clamp
@@ -208,7 +209,9 @@ project uses [semantic versioning][semver].
   The files it could not read stay unhashed in it, so `verify` failed until the
   operator deleted it by hand. An unhashed entry is now superseded when a newer
   manifest for the same destination root lists the same path with a hash that
-  matches; it is printed as `superseded by <manifest>`. Only that direction:
+  matches and both entries record the same source size and modification date
+  (see the first entry above); it is printed as `superseded by <manifest>`.
+  Only that direction:
   a hashed entry is never superseded, so a copy corrupted since still fails.
   Newer means the manifest's own recorded time, then its number
   (`<name>_Reports-2`, `JobReport-2.mhl`), never the file's modification time.

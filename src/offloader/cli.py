@@ -29,8 +29,9 @@ EXIT_FAILED = 1              # a copy, verify or scan failure
 EXIT_ERROR = 2               # usage, environment, unreadable manifest
 EXIT_REFUSED = 3             # unsafe destination or control file, nothing copied
 EXIT_INCOMPLETE = 4          # unresolved timeline references, empty source,
-                             # or an all-skipped rerun: nothing failed, but
-                             # not everything asked for was verified
+                             # or a rerun that skipped any file: nothing
+                             # failed, but not everything asked for was
+                             # verified
 EXIT_REPORTS_FAILED = 5      # copies good, but a report or manifest failed
 EXIT_CANCELLED = 130         # Ctrl+C or a control-file cancel
 #: What `resolve` and a timeline `offload` return while any reference is
