@@ -34,14 +34,19 @@ project uses [semantic versioning][semver].
   superseded only when both entries record the same source size and
   modification date. A folder marker, or a file a cancelled job never
   reached, records neither and is superseded only by a manifest naming the
-  same job; ASC MHL records no job name, so its markers are never superseded.
+  same job; ASC MHL records no job name, so its markers and never-reached
+  entries are never superseded. Only an entry with no size or date counts as
+  a folder marker. Which entry is later is judged by the manifest that
+  recorded it, not by the newest generation of the history it was read from.
 - **An ASC MHL history hid what its earlier generations recorded.** `verify`
   checked only the newest generation, so a clip an earlier card's run had
   recorded as failed passed once a second card wrote a generation of its own,
   and files a `--skip-existing` rerun skipped were never re-hashed. A history
   is now verified as one view: each path is judged by the latest generation
   that lists it, each file is hashed once, and an earlier generation that
-  cannot be read is an error.
+  cannot be read is an error. An earlier failure is dropped only for a later
+  hashed record of the same source file, so a different card's clip at the
+  same path does not hide it.
 - **`verify` on a folder could pass on files outside it.** A manifest under
   `D2` listing `D1`'s files by absolute path or `..` made `verify D2` hash
   `D1` and pass. Given a folder, an entry resolving outside it now fails as

@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import platform
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -1151,6 +1152,153 @@ def test_a_later_generation_answers_an_earlier_failure(tmp_path, monkeypatch):
     report = verify.verify_manifest(_only_history(dest))
     assert report.passed, report.summary()
     assert all(v.recorded_in is None for v in report.verdicts)
+
+
+def test_a_different_cards_clip_does_not_answer_an_earlier_generations_failure(
+        tmp_path, monkeypatch, capsys):
+    """Card A001's clip failed in generation 1. Card A002 then put its own
+    clip at the same relative path, in generation 2. A later record of the
+    path used to drop the earlier failure, so the history passed with A001's
+    clip never copied."""
+    first_card = _card(tmp_path, {"Clips/C001.mov": os.urandom(4000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C001.mov")
+        failed = engine.run(first_card, _options(dest, algorithm="xxh64"))
+    first = ascmhl.write_manifest(failed, dest, when=_at(10))
+    second_card = _card(tmp_path, {"Clips/C001.mov": os.urandom(5000)},
+                        name="A002")
+    ascmhl.write_manifest(
+        engine.run(second_card, _options(dest, algorithm="xxh64")), dest,
+        when=_at(11))
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert [(v.path.name, v.result, v.recorded_in.name)
+            for v in report.failures] == [
+        ("C001.mov", verify.EntryResult.NO_CHECKSUM, first.name)]
+    # A002's own clip is still checked, once, against generation 2.
+    assert [(v.path.name, v.recorded_in) for v in report.verdicts if v.ok] == [
+        ("C001.mov", None)]
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
+    capsys.readouterr()
+
+
+def test_a_history_cannot_tie_a_rerun_to_a_file_a_cancelled_job_never_reached(
+        tmp_path):
+    """A never-reached entry records no size or date, and a history records
+    no job name, so nothing ties the rerun's file to it: it keeps failing.
+    A classic manifest names its job and is answered; see
+    `test_cancel_then_rerun_leaves_the_folder_verified`."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000),
+                            "C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    cancelled = engine.run(card, _options(dest, algorithm="xxh64"))
+    cancelled.not_attempted = [card / "C002.mov"]
+    cancelled.files = [f for f in cancelled.files if f.source.name == "C001.mov"]
+    (dest / "C002.mov").unlink()
+    first = ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    ascmhl.write_manifest(engine.run(card, _options(dest, algorithm="xxh64")),
+                          dest, when=_at(11))
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert [(v.path.name, v.result, v.recorded_in.name)
+            for v in report.failures] == [
+        ("C002.mov", verify.EntryResult.NO_CHECKSUM, first.name)]
+
+
+# ---------- P1: "later" is judged by the manifest that recorded each entry
+
+
+def _at(hour: int) -> _dt.datetime:
+    return _dt.datetime(2026, 10, 11, hour, tzinfo=_dt.timezone.utc)
+
+
+def _stamp(manifest: Path, moment: _dt.datetime) -> Path:
+    """Rewrite when a classic manifest says it was written, so that two runs
+    a test makes within one second have a known order."""
+    text = manifest.read_text(encoding="utf-8")
+    for tag in ("startdate", "finishdate"):
+        text = re.sub(rf"<{tag}>[^<]*</{tag}>",
+                      f"<{tag}>{moment.isoformat()}</{tag}>", text)
+    manifest.write_text(text, encoding="utf-8")
+    return manifest
+
+
+def test_a_repair_written_between_two_generations_still_answers_the_first(
+        tmp_path, monkeypatch):
+    """Generation 1 records a read failure and a classic rerun repairs it.
+    Offloading an unrelated card then wrote generation 2, and the report for
+    the history took generation 2's date: the repair was no longer "later"
+    than the failure it answered, and a verified folder began to fail."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(4000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C001.mov")
+        failed = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = ascmhl.write_manifest(failed, dest, when=_at(10))
+    repair = _stamp(
+        write_mhl(engine.run(card, _options(dest, algorithm="xxh64")),
+                  dest / "A001_Reports" / "JobReport.mhl"), _at(11))
+    before = verify.verify_tree(dest)
+    assert all(r.passed for r in before), [r.summary() for r in before]
+
+    other = _card(tmp_path, {"Clips/B001.mov": os.urandom(4000)}, name="A002")
+    second = ascmhl.write_manifest(
+        engine.run(other, _options(dest, algorithm="xxh64")), dest, when=_at(12))
+
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    (verdict,) = _report_for(reports, second).superseded
+    assert (verdict.path.name, verdict.recorded_in.name,
+            verdict.superseded_by) == ("C001.mov", first.name, repair)
+
+
+def test_a_checksum_from_an_earlier_generation_does_not_answer_a_later_failure(
+        tmp_path):
+    """The other direction. Generation 1 hashed the clip, a later classic
+    manifest records the same clip unread, and generation 2 lists something
+    else. The history's report is dated by generation 2, which let generation
+    1's checksum answer a failure written after it."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(4000)})
+    dest = tmp_path / "dst"
+    first = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(10))
+    recorded = next(
+        node for node in ET.parse(first).getroot().iter(f"{{{ascmhl.NAMESPACE}}}path")
+        if node.text.endswith("C001.mov"))
+    # The later failed run, exactly as it would record the same source file.
+    later = _classic_manifest(
+        dest / "A001_Reports" / "JobReport.mhl", _at(11).isoformat(),
+        {"../Clips/C001.mov": None}, size=int(recorded.get("size")),
+        modified=recorded.get("lastmodificationdate"))
+    assert not _report_for(verify.verify_tree(dest), later).passed
+
+    other = _card(tmp_path, {"Clips/B001.mov": os.urandom(4000)}, name="A002")
+    ascmhl.write_manifest(
+        engine.run(other, _options(dest, algorithm="xxh64")), dest, when=_at(12))
+
+    report = _report_for(verify.verify_tree(dest), later)
+    assert not report.passed
+    assert not report.superseded
+
+
+def test_a_failed_file_is_never_answered_as_if_it_were_a_folder(tmp_path):
+    """The folder rule is for a marker, which records no size or date. A
+    failed file records both, and files a later run of the same job lists
+    *under* its path say nothing about the file itself."""
+    dest = tmp_path / "dst"
+    inner = dest / "Clips" / "C001.mov" / "inner.mov"
+    inner.parent.mkdir(parents=True)
+    inner.write_bytes(os.urandom(3000))
+    older = _classic_manifest(dest / "A001_Reports" / "JobReport.mhl", EARLIER,
+                              {"../Clips/C001.mov": None}, name="A001")
+    _classic_manifest(dest / "A001_Reports-2" / "JobReport.mhl", SAME,
+                      {"../Clips/C001.mov/inner.mov": hash_file(inner, "xxh3-64")},
+                      name="A001")
+
+    report = _report_for(verify.verify_tree(dest), older)
+    assert not report.passed
+    assert not report.superseded
 
 
 def test_an_unreadable_earlier_generation_is_an_error_not_a_pass(

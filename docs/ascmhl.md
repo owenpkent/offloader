@@ -118,7 +118,9 @@ handled (a second card into the same root, a `--skip-existing` rerun), so the
 newest one alone can omit a failure or a file an earlier one recorded. Every
 path any generation lists is judged by the latest generation that lists it: a
 `failed` or unhashed latest record fails, a hashed one is checked, and each
-file is hashed once however many generations list it. Directory hashes are the
+file is hashed once however many generations list it. An earlier failure is
+dropped only for a later hashed record of the same source file (same size and
+modification date); otherwise it is still reported. Directory hashes are the
 newest generation's, over the files it lists. The rules and limits are in
 [data-safety.md](data-safety.md#an-asc-mhl-history-is-verified-as-one).
 

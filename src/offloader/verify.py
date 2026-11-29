@@ -791,10 +791,29 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
     unhashed fails, exactly as an unhashed entry of the newest one does; one
     whose latest record has a hash is checked against it.
 
+    An earlier *failure* is only dropped for a later record of the same
+    source file: one with a hash, the same size and the same modification
+    date, the rule `supersede` applies between manifests. Card A002's clip
+    landing on the path card A001's clip failed at is a later record of that
+    path and no evidence at all that A001's clip was copied, so A001's failed
+    entry stays, and fails, beside it. An earlier failure that records no
+    size or date (a file a cancelled job never reached) has nothing to
+    compare, and a history records no job name to tie a rerun to it, so it
+    stays too.
+
     An earlier generation that cannot be read is an error, never skipped: it
     may be the only record of a failure.
     """
-    seen = {_entry_key(entry.path) for entry in own}
+    #: Path -> the record it is judged by, the latest one.
+    latest: dict[str, _Entry] = {}
+    #: Failures already reported, so one source failing in three generations
+    #: is one line.
+    failed: set[tuple[str, int | None, _dt.datetime | None]] = set()
+    for entry in own:
+        key = _entry_key(entry.path)
+        latest.setdefault(key, entry)
+        if not _hashed(entry):
+            failed.add((key, entry.size, entry.modified))
     found: list[_Entry] = []
     for generation in reversed(_earlier_generations(manifest)):
         try:
@@ -807,11 +826,28 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
                              "history is not an ASC MHL manifest")
         for entry in _ascmhl_entries(generation, root):
             key = _entry_key(entry.path)
-            if key in seen:
+            entry = entry._replace(recorded_in=generation)
+            judged = latest.get(key)
+            if judged is None:
+                latest[key] = entry
+            elif _hashed(entry):
+                # A hash a later generation replaced: the later one is the
+                # record of what is at this path now.
                 continue
-            seen.add(key)
-            found.append(entry._replace(recorded_in=generation))
+            elif _hashed(judged) and _same_facts(entry.size, entry.modified,
+                                                 judged.size, judged.modified):
+                continue
+            if not _hashed(entry):
+                mark = (key, entry.size, entry.modified)
+                if mark in failed:
+                    continue
+                failed.add(mark)
+            found.append(entry)
     return found
+
+
+def _hashed(entry: _Entry) -> bool:
+    return bool(entry.algorithm and entry.digest)
 
 
 def _described_root(manifest: Path, listed: set[Path]) -> Path:
@@ -922,15 +958,16 @@ def _numbering(manifest: Path) -> tuple[tuple[str, ...], tuple[int, ...]]:
     return series, (folder_number, file_number)
 
 
-def _is_newer(candidate: VerifyReport, than: VerifyReport) -> bool:
-    """Whether `candidate` is known to have been written after `than`.
+def _is_newer(candidate: Path, than: Path,
+              when: Callable[[Path], _dt.datetime | None] = _recorded_at) -> bool:
+    """Whether manifest `candidate` is known to have been written after `than`.
 
-    The manifests' own timestamps decide when both have one and they differ.
-    Otherwise (equal to the second, which two quick runs manage, or missing)
-    the numbering decides, and only within one series. Anything else is not
-    known to be newer, which keeps the older entry failing.
+    The manifests' own timestamps (`when`) decide when both have one and they
+    differ. Otherwise (equal to the second, which two quick runs manage, or
+    missing) the numbering decides, and only within one series. Anything else
+    is not known to be newer, which keeps the older entry failing.
     """
-    a, b = candidate.recorded_at, than.recorded_at
+    a, b = when(candidate), when(than)
     if a is not None and b is not None:
         try:
             if a != b:
@@ -938,8 +975,8 @@ def _is_newer(candidate: VerifyReport, than: VerifyReport) -> bool:
         except TypeError:
             # One carries a UTC offset and the other does not.
             pass
-    series_a, position_a = _numbering(candidate.manifest)
-    series_b, position_b = _numbering(than.manifest)
+    series_a, position_a = _numbering(candidate)
+    series_b, position_b = _numbering(than)
     return series_a == series_b and position_a > position_b
 
 
@@ -982,9 +1019,14 @@ def _same_source(older: FileVerdict, newer: FileVerdict) -> bool:
     card's clip at the same relative path almost never does. Either value
     missing on either side is not a match: the older entry keeps failing.
     """
-    return (older.expected_size is not None
-            and older.expected_size == newer.expected_size
-            and _same_instant(older.expected_modified, newer.expected_modified))
+    return _same_facts(older.expected_size, older.expected_modified,
+                       newer.expected_size, newer.expected_modified)
+
+
+def _same_facts(size_a: int | None, modified_a: _dt.datetime | None,
+                size_b: int | None, modified_b: _dt.datetime | None) -> bool:
+    return (size_a is not None and size_a == size_b
+            and _same_instant(modified_a, modified_b))
 
 
 def _records_nothing(entry: FileVerdict) -> bool:
@@ -1052,8 +1094,28 @@ def supersede(reports: list[VerifyReport]) -> None:
     that folder, when every entry it lists under the folder matched and none of
     them is unhashed. A marker records no size or date, so here the two
     manifests must also name the same job (`_same_job`); an ASC MHL manifest
-    records no job name, so its markers are never superseded this way.
+    records no job name, so its markers are never superseded this way. Only
+    an entry that records no size or date is treated as a marker: a failed
+    *file* records both, and is answered by the same source file or not at
+    all.
+
+    "Later" is judged entry by entry, by the manifest that *recorded* each
+    one. An ASC MHL report carries the entries of every generation of its
+    history (`FileVerdict.recorded_in`), so the report's own date is only its
+    newest generation's. Going by that date let a checksum recorded in
+    generation 1 answer a failure written after it, once any later generation
+    existed, and stopped a repair written between two generations from
+    answering generation 1's failure. `superseded_by` names the manifest
+    that recorded the answer.
     """
+    moments: dict[Path, _dt.datetime | None] = {
+        report.manifest: report.recorded_at for report in reports}
+
+    def when(manifest: Path) -> _dt.datetime | None:
+        if manifest not in moments:
+            moments[manifest] = _recorded_at(manifest)
+        return moments[manifest]
+
     for older in reports:
         pending = [v for v in older.verdicts
                    if v.result is EntryResult.NO_CHECKSUM and v.superseded_by is None]
@@ -1062,22 +1124,25 @@ def supersede(reports: list[VerifyReport]) -> None:
         for newer in reports:
             if newer is older or not _same_root(newer, older):
                 continue
-            if not _is_newer(newer, older):
-                continue
             matched = {_entry_key(v.path): v for v in newer.verdicts
                        if v.result is EntryResult.OK and v.expected}
             same_job = _same_job(older, newer)
             for verdict in pending:
                 if verdict.superseded_by is not None:
                     continue
+                failed_in = verdict.recorded_in or older.manifest
                 key = _entry_key(verdict.path)
                 answer = matched.get(key)
-                if answer is not None and _same_source(verdict, answer):
-                    verdict.superseded_by = newer.manifest
-                elif (answer is not None and same_job
-                      and _records_nothing(verdict)):
-                    verdict.superseded_by = newer.manifest
-                elif same_job and _folder_answered(key, newer):
+                if answer is not None:
+                    answered_in = answer.recorded_in or newer.manifest
+                    if not _is_newer(answered_in, failed_in, when):
+                        continue
+                    if _same_source(verdict, answer) or (
+                            same_job and _records_nothing(verdict)):
+                        verdict.superseded_by = answered_in
+                elif (same_job and _records_nothing(verdict)
+                      and _is_newer(newer.manifest, failed_in, when)
+                      and _folder_answered(key, newer)):
                     verdict.superseded_by = newer.manifest
 
 

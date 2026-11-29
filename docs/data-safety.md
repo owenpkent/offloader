@@ -260,7 +260,9 @@ Supersession runs one way only:
   ordinary way to recover, so such an entry is superseded when the newer
   manifest lists the same path with a hash that matches and both manifests
   name the same job, the rule a folder marker gets below, with the same
-  limit.
+  limit. ASC MHL records no job name, so in an ASC MHL history such an entry
+  keeps failing `verify` after the rerun; the classic manifest of the same
+  jobs is answered.
 - A folder marker (a source folder that could not be listed, or a skipped
   link, recorded as one unhashed entry at the folder's path) is superseded by a
   newer manifest for the same destination root when that manifest lists at
@@ -270,7 +272,9 @@ Supersession runs one way only:
   rerun lists the files inside a folder, never the folder itself, so
   exact-path matching could never clear it. A marker records no size or date,
   so the job name (MHL 1.1 `creatorinfo/name`) is what ties the rerun to the
-  card. Names are compared ignoring case and the `-2`, `-3` suffix the queue
+  card. Only an entry that records neither is treated as a marker: a failed
+  file records both, and files a later run lists under its path never answer
+  it. Names are compared ignoring case and the `-2`, `-3` suffix the queue
   adds to a name already taken (written without a leading zero, so the
   `{index}` in `Shoot-003` is never mistaken for it). ASC MHL records no job
   name, so a marker in an ASC MHL history is never superseded and keeps
@@ -286,6 +290,13 @@ Supersession runs one way only:
   missing, the numbering decides (`<name>_Reports-2`, `JobReport-2.mhl`), and
   only between manifests in the same numbered series. File modification times
   are never used. When neither says which is newer, nothing is superseded.
+- "Newer" is judged entry by entry, by the manifest that recorded each one.
+  An ASC MHL history is read as one view (below), so its entries come from
+  several generations with different dates. A checksum generation 1 recorded
+  never answers a failure written after generation 1, however many
+  generations followed; and a repair written between two generations still
+  answers generation 1's failure. `superseded by` names the manifest that
+  recorded the answer.
 - Same destination root means the root `verify` already derives for each
   manifest: the folder above `<name>_Reports*`, or the folder above `ascmhl/`.
   A manifest for a subfolder (another job whose destination was
@@ -310,7 +321,15 @@ copy the rerun skipped was never re-hashed, however corrupt.
 any generation lists is judged by the latest generation that lists it:
 
 - A path whose latest record is labelled `failed`, or has no hash, fails as
-  `no hash`, unless a later generation lists it with a hash that matches.
+  `no hash`.
+- An earlier failed or unhashed record is dropped only when the later record
+  of that path has a hash and the same source size and modification date,
+  the rule supersession uses between manifests. A different card's clip at
+  the same relative path is a later record of the path and no evidence the
+  first clip was copied, so the earlier failure is still reported, beside the
+  check of the later file. An earlier record with no size or date (a file a
+  cancelled job never reached) has nothing to compare and stays failing; see
+  the limit on job names above.
 - A path whose latest record has a hash is checked against it, missing,
   mismatched and unreadable all failing, even when the newest generation does
   not list it. The verdict names the generation the record came from.
