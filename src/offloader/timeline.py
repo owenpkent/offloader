@@ -272,6 +272,11 @@ def _url_to_path(url: str) -> Path | None:
             rest = text[2:]
             if rest.lower().startswith("localhost/"):
                 rest = rest[len("localhost"):]      # keeps the leading slash
+            elif re.match(r"^[A-Za-z][:|](?:/|$)", rest):
+                # file://E:/Media/a.mov puts the drive in the authority slot.
+                # It is a drive, not a server called "E:", so it must not take
+                # the UNC branch below.
+                return Path(rest[0] + ":" + rest[2:])
             elif not rest.startswith("/"):
                 # file://server/share/... is a UNC path; the pair is the point.
                 return Path("//" + rest) if rest else None
@@ -283,6 +288,16 @@ def _url_to_path(url: str) -> Path | None:
     if not text:
         return None
     return Path(text)
+
+
+def _record_range(clip) -> tuple | None:
+    """Where a clip sits in its parent track, as a hashable key, or None."""
+    try:
+        span = clip.range_in_parent()
+        start, length = span.start_time, span.duration
+        return (start.value, start.rate, length.value, length.rate)
+    except Exception:                    # OTIO has no range for this clip
+        return None
 
 
 _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
@@ -310,7 +325,11 @@ def _anchored(target: Path, base: Path) -> Path:
     is not relative to anything here.
     """
     if target.anchor:
-        return target
+        # Absolute targets are normalized too: `E:/Media/../Archive/a.mov` is
+        # `E:/Archive/a.mov`, and left alone its `..` would escape the
+        # destination in the mirrored layout and make two spellings of one
+        # file count as two references.
+        return Path(os.path.normpath(target))
     return Path(os.path.normpath(base / target))
 
 
@@ -368,16 +387,29 @@ def read_references(path: Path, adapter: str | None = None) -> list[Reference]:
     found: dict[tuple[str, str], dict] = {}
     generated = 0
 
+    #: Where the clip being read sits on the timeline, or None when OTIO does
+    #: not say. Set per clip so `add` can tell a second channel of one
+    #: placement from a second placement.
+    placement: list = [None]
+
     def add(kind: str, key: str, label: str, target: Path | None = None,
             url: str = "") -> None:
         slot = (kind, key)
         if slot not in found:
             order.append(slot)
             found[slot] = {"name": label, "target": target, "url": url,
-                           "kind": kind, "uses": 0}
+                           "kind": kind, "uses": 0, "placed": set()}
+        # FCP 7 writes one clipitem per audio channel, so a stereo effect
+        # placed once is two clips on two tracks with the same media and the
+        # same record range. That is one placement.
+        if placement[0] is not None:
+            if placement[0] in found[slot]["placed"]:
+                return
+            found[slot]["placed"].add(placement[0])
         found[slot]["uses"] += 1
 
     for clip in timeline.find_clips():
+        placement[0] = _record_range(clip)
         media = clip.media_reference
         clip_name = (getattr(clip, "name", "") or "").strip()
         media_name = (getattr(media, "name", "") or "").strip()
@@ -564,9 +596,11 @@ def resolve(references: Sequence[Reference], search_roots: Sequence[Path], *,
        duplicates recorded; several that differ are AMBIGUOUS and nothing is
        chosen. Two limits on "wins":
 
-       * When the timeline's own path is readable it is the truth. The file
-         under the root counts only if it holds the same bytes; otherwise the
-         original is a GAP and the other file is reported as differing.
+       * When the timeline's own path is readable it is the truth, however
+         many different files of that name are under the roots. A candidate
+         that is that file (or holds its bytes) makes it PRESENT; otherwise
+         the original is a GAP and the others are reported as differing.
+         AMBIGUOUS is only for a target that cannot be read.
        * Distinct timeline references that share a basename must resolve to
          distinct files. Without content evidence one file cannot be shown to
          be any particular one of them, so each such reference is AMBIGUOUS
@@ -584,9 +618,10 @@ def resolve(references: Sequence[Reference], search_roots: Sequence[Path], *,
     base = Path(os.path.abspath(timeline)).parent if timeline else None
     prepared: list[Reference] = []
     for reference in references:
-        if (base is not None and reference.target is not None
-                and not reference.target.anchor):
-            reference = replace(reference, target=_anchored(reference.target, base))
+        if reference.target is not None and (
+                base is not None or reference.target.anchor):
+            reference = replace(
+                reference, target=_anchored(reference.target, base or Path()))
         prepared.append(reference)
 
     # How many *distinct* files the timeline asks for under each basename.
@@ -666,6 +701,29 @@ def _resolve_one(reference: Reference, table: dict[str, list[Path]],
     candidates = table.get(target.name.lower(), [])
     readable = target.is_file()
 
+    if candidates and readable:
+        # The timeline's own path is readable, so it is the truth and the
+        # only question is whether a file under the roots is that file. Several
+        # different files of this name are not ambiguous here: nothing needs
+        # choosing between them, because the original is in hand.
+        same = [c for c in candidates if _matches(target, c, algorithm)]
+        if same:
+            best = _closest(same, target)
+            return Resolution(
+                reference, Status.PRESENT, location=best,
+                alternatives=[c for c in candidates if c != best],
+                note=(f"{len(same)} byte-identical copies; either resolves"
+                      if len(same) > 1 else ""))
+        # The "MISSING MEDIA" slate case: the real file is reachable and the
+        # ones under the roots of that name are something else.
+        return Resolution(
+            reference, Status.GAP, location=target,
+            alternatives=list(candidates),
+            note=(f"a different file of this name is under the search roots "
+                  f"({_closest(candidates, target)}); the timeline's original "
+                  "is copied"),
+        )
+
     if candidates:
         best = _closest(candidates, target)
         others = [c for c in candidates if c != best]
@@ -678,19 +736,6 @@ def _resolve_one(reference: Reference, table: dict[str, list[Path]],
             )
         copies = (f"{len(candidates)} byte-identical copies; either resolves"
                   if others else "")
-
-        if readable:
-            if _matches(target, best, algorithm):
-                return Resolution(reference, Status.PRESENT, location=best,
-                                  alternatives=others, note=copies)
-            # The "MISSING MEDIA" slate case: the real file is reachable and
-            # the one under the root of that name is something else.
-            return Resolution(
-                reference, Status.GAP, location=target,
-                alternatives=list(candidates),
-                note=(f"a different file of this name is under the search roots "
-                      f"({best}); the timeline's original is copied"),
-            )
 
         if siblings > 1:
             return Resolution(
@@ -778,6 +823,37 @@ def describe(resolution: Resolution) -> str:
 # Handing the gaps to the engine
 # --------------------------------------------------------------------------
 
+def mirror_relative(source: PurePath) -> PurePath:
+    r"""The path a file takes below the destination in the mirror layout.
+
+    The volume is kept, as a folder, because dropping it would let
+    `D:/Footage/A001/clip.mov` and `E:/Footage/A001/clip.mov` land on one
+    path and refuse the whole offload:
+
+        E:\Media\a.mov            ->  E/Media/a.mov
+        \\server\share\Media\a    ->  server/share/Media/a
+        /Volumes/Edit/Media/a     ->  Volumes/Edit/Media/a
+
+    On POSIX the mount point is already part of the path, so only the root
+    slash goes. Pure on purpose: a Windows path can be mapped on any host.
+    """
+    parts = source.parts[1:] if source.anchor else source.parts
+    drive = source.drive
+    volume: list[str] = []
+    if drive.startswith("\\\\"):
+        drive = drive[2:]
+        if drive.startswith(("?\\", ".\\")):          # \\?\E:\ and \\?\UNC\...
+            drive = drive[2:]
+            if drive[:4].upper() == "UNC\\":
+                drive = drive[4:]
+        volume = [p for p in drive.split("\\") if p]
+        if len(volume) == 1 and volume[0].endswith(":"):
+            volume = [volume[0][:-1]]
+    elif drive:
+        volume = [drive.rstrip(":")]
+    return PurePath(*volume, *parts)
+
+
 def selection(report: Report, *, flat: bool = False) -> list[engine.SelectedFile]:
     """The GAP files, as a file set `engine.run` can offload.
 
@@ -785,11 +861,12 @@ def selection(report: Report, *, flat: bool = False) -> list[engine.SelectedFile
     copying them again would put a second file of the same name on it, which
     is the collision this module exists to detect rather than create.
 
-    The default layout keeps each file's path below its volume root, so
+    The default layout mirrors each file's full path, starting with its
+    volume (see `mirror_relative`), so
     `D:/ChairsDoc_backup/audio/boom/260828_001.wav` lands at
-    `ChairsDoc_backup/audio/boom/260828_001.wav`. That is longer than a flat
+    `D/ChairsDoc_backup/audio/boom/260828_001.wav`. That is longer than a flat
     folder and worth it: it records where each file came from, and two files
-    of the same name from different trees cannot land on each other.
+    of the same name from different trees or volumes cannot land on each other.
     """
     files: list[engine.SelectedFile] = []
     for resolution in report.gaps:
@@ -799,7 +876,7 @@ def selection(report: Report, *, flat: bool = False) -> list[engine.SelectedFile
         if flat:
             relative = PurePath(source.name)
         else:
-            relative = PurePath(*PurePath(source).parts[1:])
+            relative = mirror_relative(source)
         files.append(engine.SelectedFile(source=source, relative=Path(relative),
                                          root=Path(source.anchor)))
     # Proxies first, for the same reason a card offload hoists them: an editor

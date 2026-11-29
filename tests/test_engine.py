@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from offloader import companions, engine, hashers
-from offloader.models import FileStatus, VerificationMode
+from offloader.models import FileStatus, Profile, VerificationMode
 
 
 def _options(tmp_path: Path, **overrides) -> engine.OffloadOptions:
@@ -539,3 +539,43 @@ def test_a_clean_offload_says_nothing_about_companions(tmp_path: Path):
     assert not any("belongs with it" in w for w in job.warnings)
 
 
+def test_data_profile_keeps_tree_order_even_with_proxies_first(proxy_card: Path,
+                                                              tmp_path: Path):
+    """REGRESSION. Proxy hoisting is a camera-card idea; a generic data tree
+    that happens to hold a folder called Proxy must copy in tree order."""
+    moved = _transferred(proxy_card, tmp_path, profile=Profile.DATA,
+                         proxies_first=True)
+    assert moved == ["C001.braw", "C002.braw", "C003.braw",
+                     "C001.mp4", "C002.mp4", "C003.mp4"]
+
+
+def test_the_job_identity_fields_do_not_shift_positional_arguments(tmp_path: Path):
+    """`job_identity` was added between `job_name` and `thumbnail_dir`. A
+    caller passing ten positional arguments then found its thumbnail folder
+    taken for the job's identity, and written into the manifest as its name.
+    Both new fields are keyword-only, so every position is what it was."""
+    import dataclasses
+
+    from offloader.models import Job
+
+    thumbs = tmp_path / "thumbs"
+    options = engine.OffloadOptions(
+        [tmp_path / "dst"], "xxh64", VerificationMode.FULL, 0, (), True, False,
+        True, "A001", thumbs)
+    assert options.thumbnail_dir == thumbs
+    assert options.job_name == "A001"
+    assert options.job_identity is None
+
+    def positional(cls) -> list[str]:
+        return [f.name for f in dataclasses.fields(cls) if f.init and not f.kw_only]
+
+    assert positional(engine.OffloadOptions)[8:11] == [
+        "job_name", "thumbnail_dir", "extra_probe"]
+    assert "identity" not in positional(Job)
+    assert "job_identity" not in positional(engine.OffloadOptions)
+
+    card = tmp_path / "A001"
+    card.mkdir()
+    (card / "C001.mov").write_bytes(b"clip" * 500)
+    job = engine.run(card, options)
+    assert job.name == job.recorded_name == "A001"

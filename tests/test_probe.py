@@ -249,7 +249,7 @@ def test_bwf_time_reference_becomes_the_start_clock():
 
 def test_an_explicit_timecode_tag_wins_over_the_sample_count():
     info = probe._build(_wav(timecode="09:00:00:00", time_reference="1728000000"))
-    assert info.timecode == "09:00:00:00"
+    assert info.timecode == "09:00:00:00 NDF"
 
 
 def test_a_wav_without_a_clock_reports_none():
@@ -350,3 +350,9 @@ def test_an_unreadable_ixml_does_not_fail_the_probe(tmp_path, monkeypatch,
     assert reached
     assert info.container == "WAVE"
 
+
+def test_an_audio_files_explicit_timecode_is_labelled_like_a_clips():
+    """REGRESSION. The video branch labels DF/NDF; the audio branch stored the
+    tag as written, so a drop-frame sound file kept its semicolon."""
+    assert probe._build(_wav(timecode="01:00:00;00")).timecode == "01:00:00:00 DF"
+    assert probe._build(_wav(timecode="01:00:00:00")).timecode == "01:00:00:00 NDF"

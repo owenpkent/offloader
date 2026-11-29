@@ -27,6 +27,95 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A different card's manifest could clear a failed card's entry.** When
+  card A001 failed a clip and card A002 was offloaded into the same root,
+  A002's clip at the same relative path superseded A001's unhashed entry and
+  `verify` passed with A001's clip never copied. An unhashed entry is now
+  superseded only when both entries record the same source size and
+  modification date. A folder marker, or a file a cancelled job never
+  reached, records neither and is superseded only by a manifest naming the
+  same job. Only an entry with no size or date counts as
+  a folder marker. Which entry is later is judged by the manifest that
+  recorded it, not by the newest generation of the history it was read from.
+  A classic manifest now records the job's own name, without the `-2` the
+  app's queue adds to a second entry for the same card, and names are
+  compared whole.
+- **A cancel and rerun left an ASC MHL history failing `verify`.** A file a
+  cancelled job never reached, or a folder that could not be listed, records
+  no size or date, and a generation recorded no job name to tie the rerun to
+  it. Each generation now names its job as `Job: <name>` in
+  `creatorinfo/comment`, and `verify` uses it inside a history and between a
+  history and a classic manifest. A generation written before this names no
+  job, so its entries of that kind still fail.
+- **An ASC MHL history hid what its earlier generations recorded.** `verify`
+  checked only the newest generation, so a clip an earlier card's run had
+  recorded as failed passed once a second card wrote a generation of its own,
+  and files a `--skip-existing` rerun skipped were never re-hashed. A history
+  is now verified as one view: each path is judged by the latest generation
+  that lists it, each file is hashed once, and an earlier generation that
+  cannot be read is an error. An earlier failure is dropped only for a later
+  hashed record of the same source file, so a different card's clip at the
+  same path does not hide it.
+- **`verify` on a folder could pass on files outside it.** A manifest under
+  `D2` listing `D1`'s files by absolute path or `..` made `verify D2` hash
+  `D1` and pass. Given a folder, an entry resolving outside it now fails as
+  `OUTSIDE` and is not read; a manifest named directly is unconfined. An ASC
+  MHL path must always stay inside its history's root.
+- **The source could become its own "verified" copy.** A destination that
+  named the source in another case on a case-insensitive volume
+  (`/Volumes/a001` for `/Volumes/A001`), or a destination folder that was a
+  junction or symlink into the source, put each staging file beside its clip
+  and then replaced the clip with its own copy, and the job read Verified.
+  Destinations are now compared with the source and with each other by
+  identity as well as by resolved path, and every folder a copy is staged in
+  is checked before anything is written there; a file refused this way fails.
+  The ancestors are taken from the effective path, so a sibling destination
+  spelled `card/../backup` is still accepted while the source spelled with
+  `..` is still refused.
+- **A leftover staging file could be certified and then destroyed.** A
+  source file named `*.offloader-partial` (a leftover on a re-offloaded
+  shuttle drive) was copied under that name, where a later file's staging
+  copy could truncate or delete it after it was reported Verified. Such files
+  are no longer copied; each one found by a scan is named in a job warning.
+  A timeline selection entry whose source or requested name carries the
+  suffix fails at every destination with a reason instead of being skipped,
+  so the job cannot read Verified with a chosen file missing.
+- **A job name could put reports outside the destination.** `--name`, the
+  app's job name and the volume label were joined onto each destination as
+  `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere
+  and `a:b` failed on Windows. Every job name is now sanitized by the engine,
+  with a warning when a typed name had to change.
+- **New reports could land in a copied reports folder on macOS.** The check
+  that keeps a job's reports out of a `<name>_Reports` folder being copied
+  compared names with `normcase`, which folds case on Windows only, so a
+  copied `a001_Reports/` and a job named `A001` shared one folder on APFS. It
+  now uses the flatten collision check's casefolded, NFC-normalized key.
+- **A filename could run as a formula in the CSV report.** A cell starting
+  with `=`, `+`, `-`, `@`, a tab, a carriage return, a line feed or a
+  full-width `=`, `+`, `-` or `@` (a file called
+  `=HYPERLINK(...)`, or media metadata) was evaluated when the CSV was opened
+  in a spreadsheet. Such text cells now carry a leading apostrophe; numbers and
+  the header are unchanged. The `resolve --csv` table gets the same treatment.
+- **The ASC MHL chain file was rebuilt from scratch on every write.** It
+  rehashed whatever generations were on disk, so a generation that had been
+  edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
+  the chain. The chain is now append-only: recorded entries are kept as they
+  were, and a generation that is missing or no longer matches, or a missing
+  chain (rebuilt), adds a job warning. The chain is replaced atomically through
+  a uniquely named, exclusively created temporary file (nothing that already
+  exists is opened or removed), so a failed write keeps the old one. The
+  temporary file is given an existing chain's access before any content: its
+  owner, group, access list and permission bits on POSIX, its access rules on
+  Windows. It is never wider than the chain (on macOS it is created refusing
+  the entries its folder hands down), and the chain is readable by the
+  same people afterwards; where that cannot be reproduced, or an access list
+  cannot be read, the old chain is kept. (On Windows, when the replace may not merge the rules, the update
+  still goes through with the copy of them made when it began, with a
+  warning), and a chain path
+  close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a
+  number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
+  leaves the new generation unrecorded, which is a report failure: the job
+  reads `Verified, reports failed` and the CLI exits 5.
 - **`offloader update` reported a feed it could not read as "up to date".**
   Being offline, an HTTP error or rate limit, a redirect off the allowlist and
   malformed JSON all printed "the newest release available" and exited 0, so
@@ -108,6 +197,18 @@ project uses [semantic versioning][semver].
   checked first: it may not be inside the source, be a selected timeline file,
   be a destination root, or be where a copy would land, and an existing file is
   only overwritten if it is empty or holds `run`, `pause` or `cancel`.
+- **`.rf64` and `.wave` sound files now get their slate, tracks and
+  timecode.** They were never probed because only `.wav` and `.bwf` were
+  treated as media, although the iXML reader accepts all four.
+- **A `bext` chunk with a long coding history is no longer ignored.** Every
+  field read lives in its fixed first 602 bytes, so a chunk over 4 KB had its
+  recorder, origination time and time reference thrown away.
+- **The CSV's sound columns are appended after `Companion Of`.** They had been
+  inserted mid-row, shifting existing columns for consumers that read by index.
+- **Proxies-first ordering applies to the media profile only.** A generic data
+  transfer keeps tree order, and the option is greyed out under the data
+  profile in Simple mode and the preset editor.
+
 - **A folder marker in a failed run's manifest could never be superseded.** A
   rerun lists the files inside a folder that could not be listed, never the
   folder, so the marker kept failing `verify`. A newer manifest now supersedes
@@ -284,6 +385,42 @@ project uses [semantic versioning][semver].
   the height their styling actually needs; at fractional display scales
   (125%) the computed hint fell short and every field's text was sliced at
   the bottom.
+- **`offloader control` could replace a camera original.** It moved a staged
+  state word over whatever PATH named, so a mistyped path overwrote a clip
+  with `cancel`. It now applies the same rules as a job claiming the file: a
+  directory, a file over 64 bytes or one holding anything but a control word
+  is refused (exit 3), and a path no job created is refused (exit 2) rather
+  than created.
+- **`--control-file` was written before the job was checked.** The CLI claimed
+  the control path (writing `run`) before the engine refused a path that was
+  one of the job's own copy targets, so an existing zero-byte good copy was
+  truncated by the very job that then refused. The engine now claims the file
+  itself, last, after every refusal check; a control path inside a timeline's
+  search roots is refused as well.
+- **A readable timeline path is the truth, even when the name is shared.**
+  When a reference's own path could be read and several different files of
+  that name were under the search roots, the result was `ambiguous` although
+  the original was in hand. It is now `present` if a candidate is that file
+  (or holds its bytes) and a `gap` copied from its own path otherwise, with
+  the others listed. `ambiguous` remains for an unreadable path.
+- **The timeline mirror layout now starts with the volume.** It dropped the
+  volume, so `D:/Footage/A001/clip.mov` and `E:/Footage/A001/clip.mov` both
+  mapped to `Footage/A001/clip.mov` and the whole offload was refused as a
+  collision. A drive letter is now a folder named by the letter
+  (`E/Footage/A001/clip.mov`), a UNC root becomes `server/share/...`, and on
+  POSIX the path below `/` is kept. Destinations from earlier runs of `--layout
+  mirror` have one folder level fewer.
+- **Absolute timeline paths are normalized.** Only relative ones were, so
+  `file:///E:/Media/../Archive/a.mov` kept its `..` into the mirrored
+  destination path and the whole job was refused as escaping it, and one file
+  reached by two spellings counted as two references.
+- **`resolve --csv` could die on an unusual filename.** It wrote names and
+  paths through a bare CSV writer, so a name with a lone surrogate raised
+  `UnicodeEncodeError` partway through the file. It now uses the same
+  filtering as the job CSV report.
+- **`--flat` is no longer ignored with `--timeline`.** It now means
+  `--layout flat`, and combining it with an explicit `--layout mirror` is
+  refused (exit 2).
 
 ### Added
 
@@ -386,7 +523,7 @@ project uses [semantic versioning][semver].
 
 - **Pause, resume and cancel from the command line.** `JobControl` has existed
   since the desktop app needed transport buttons, and is checked once per 8 MiB
-  chunk, but the CLI never passed one — so a job started in a terminal could
+  chunk, but the CLI never passed one, so a job started in a terminal could
   only be killed. `--control-file PATH` wires one to a file, and
   `offloader control PATH --pause|--resume|--cancel` drives it from anywhere.
   A file rather than a signal or a keypress because Windows has almost no
@@ -395,7 +532,7 @@ project uses [semantic versioning][semver].
   a job is doing.
 
   The failure modes are the interesting part. The file holds one word;
-  **anything else — empty, garbled, half-written, momentarily locked — is "no
+  **anything else (empty, garbled, half-written, momentarily locked) is "no
   opinion" and leaves the job in the state it is already in**, because
   inferring `cancel` from a damaged control file would let a stray byte stop an
   offload that is nine hours in. `offloader control` writes through a staging
@@ -406,7 +543,7 @@ project uses [semantic versioning][semver].
   "One word" means the whole value, not its first token: `cancel pending
   upload`, the kind of thing an editor or a sync client leaves behind, is
   damaged content and not an instruction to stop. Contents that are not valid
-  UTF-8 are damage too — that raises a `UnicodeDecodeError` rather than an
+  UTF-8 are damage too: that raises a `UnicodeDecodeError` rather than an
   `OSError`, so it used to abort the checkpoint instead of being read as no
   opinion.
 
@@ -415,7 +552,7 @@ project uses [semantic versioning][semver].
   drive and which is not; `offloader offload --timeline ...` copies the
   difference, with the same verified copy, checksums and reports as a card.
   Timelines are read with OpenTimelineIO (`pip install "offloader[timeline]"`),
-  covering FCP 7 XML, FCPXML, EDL, AAF and `.otio` — but trusted with media
+  covering FCP 7 XML, FCPXML, EDL, AAF and `.otio`, but trusted with media
   references only, never with structure: on the file this was measured
   against, the adapter recovered all 334 references exactly while reporting
   29.97 fps and 12 audio tracks for a sequence that declares 24 and 23. See
@@ -430,7 +567,7 @@ project uses [semantic versioning][semver].
   resolve normally and are not copied again, which on that job avoided 1.4 GB
   of transfer and, more to the point, avoided manufacturing 32 filename
   collisions on a drive that had none. A camera original may be satisfied by a
-  proxy already on the drive, but only where the frame counts agree — a proxy
+  proxy already on the drive, but only where the frame counts agree: a proxy
   one frame short moves every edit point after it.
 
   A `file:` URL keeps its leading slash unless a drive letter follows it.
@@ -538,7 +675,7 @@ project uses [semantic versioning][semver].
 
   **Drop frame is a renumbering, not a label.** At `30000/1001` an hour of
   recording is 107,892 elapsed frames, and counting those at a whole 30 reads
-  `00:59:56:12` — about 3.6 seconds an hour behind the clock on the wall, which
+  `00:59:56:12`, about 3.6 seconds an hour behind the clock on the wall, which
   is exactly the drift the 1000/1001 rates have and drop frame exists to hide.
   It hides it by never using the labels `00` and `01` at the top of a minute
   that is not a tenth one, per SMPTE ST 12-1 §5.2.2, so the same hour renders
