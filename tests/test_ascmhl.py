@@ -312,6 +312,13 @@ def _write_generations(tmp_path: Path, count: int):
     return jobs, destination
 
 
+def _chain_warnings(job) -> list[str]:
+    """The job's warnings about the chain. Not all of `job.warnings`: a
+    platform that cannot evict the page cache (macOS) adds its own warning to
+    every fully verified job."""
+    return [w for w in job.warnings if "chain" in w]
+
+
 def test_appending_a_generation_leaves_earlier_chain_bytes_alone(tmp_path: Path):
     _jobs, destination = _write_generations(tmp_path, 1)
     chain = destination / "ascmhl" / "ascmhl_chain.xml"
@@ -324,7 +331,7 @@ def test_appending_a_generation_leaves_earlier_chain_bytes_alone(tmp_path: Path)
     entry = first.split("</hashlist>")[0].split("<hashlist")[1]
     assert entry in second
     assert second.count("<hashlist") == 2
-    assert job.warnings == []
+    assert _chain_warnings(job) == []
 
 
 def test_a_tampered_generation_keeps_its_original_c4_and_warns(tmp_path: Path):
@@ -387,7 +394,7 @@ def test_a_missing_chain_is_rebuilt_and_warns(tmp_path: Path):
 def test_a_first_generation_with_no_chain_does_not_warn(tmp_path: Path):
     job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
     ascmhl.write_manifest(job, destination, when=WHEN)
-    assert job.warnings == []
+    assert _chain_warnings(job) == []
 
 
 # --------------------------------------------------------------- verifying
