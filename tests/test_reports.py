@@ -196,6 +196,64 @@ def test_csv_has_a_row_per_destination(sample_job: Job, tmp_path: Path):
     assert record["Size (bytes)"] == "258758961"
 
 
+@pytest.mark.parametrize("trigger", ["=", "+", "-", "@", chr(9), chr(13)])
+def test_csv_neutralises_formula_triggers_in_every_column(
+        trigger: str, sample_job: Job, tmp_path: Path):
+    """A card's names and metadata are untrusted; a spreadsheet would run a
+    cell that opens with a trigger character as a formula."""
+    evil = trigger + "HYPERLINK(1)"
+    entry = sample_job.files[0]
+    sample_job.name = evil
+    entry.source = entry.source.with_name(evil)
+    entry.media.camera.model = evil
+    entry.media.sound.note = evil
+    entry.destinations[0].error = evil
+    entry.destinations[0].path = entry.destinations[0].path.with_name(evil)
+
+    path = write_csv(sample_job, tmp_path / "JobReport.csv")
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    header = next(r for r in rows if r and r[0] == "File Name")
+    record = dict(zip(header, rows[rows.index(header) + 1], strict=True))
+
+    for column in ("File Name", "Camera", "Note", "Error"):
+        assert record[column] == "'" + evil, column
+    # A path opens with a drive or a slash, so it is not a trigger itself.
+    assert record["Destination Path"].endswith(evil)
+    # The preamble starts with "#", so it was never at risk.
+    assert rows[0] == ["# " + evil]
+
+
+def test_csv_leaves_ordinary_cells_and_numbers_alone(
+        sample_job: Job, tmp_path: Path):
+    path = write_csv(sample_job, tmp_path / "JobReport.csv")
+    rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))
+    header = next(r for r in rows if r and r[0] == "File Name")
+    record = dict(zip(header, rows[rows.index(header) + 1], strict=True))
+
+    assert record["File Name"] == "A001_C001.mov"
+    assert record["Size (bytes)"] == "258758961"
+    assert record["FPS"] == "24.000"
+    assert record["Frames"] == "6022"
+    assert record["Timecode"] == "12:54:38:12 NDF"
+    assert not any(cell.startswith("'") for row in rows for cell in row)
+    assert rows[rows.index(header)] == header
+
+
+def test_csv_header_row_is_unchanged_and_round_trips(
+        sample_job: Job, tmp_path: Path):
+    from offloader.reports.csv_report import COLUMNS
+
+    sample_job.files[0].media.camera.lens = "=1+1"
+    path = write_csv(sample_job, tmp_path / "JobReport.csv")
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))
+    assert COLUMNS in rows
+    body = rows[rows.index(COLUMNS) + 1]
+    assert len(body) == len(COLUMNS)
+    assert body[COLUMNS.index("Lens")] == "'=1+1"
+
+
 # ------------------------------------------------------------------ MHL
 
 

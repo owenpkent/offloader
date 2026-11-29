@@ -292,7 +292,11 @@ which is why it is opt-in. See
   with per-file verdicts.
 - **CSV**: one row per source/destination pair, with checksums, media
   metadata, the slate from whichever department wrote it (camera or sound), and
-  status. For spreadsheets and ingest scripts.
+  status. For spreadsheets and ingest scripts. A text cell that begins with
+  `=`, `+`, `-`, `@`, a tab or a carriage return (a filename off a card can)
+  is written with a leading apostrophe so a spreadsheet shows it as text
+  instead of running it as a formula; a script reading the CSV will see that
+  apostrophe. Numbers and the header row are unchanged.
 - **MHL** — Media Hash List 1.1, paths relative to the file's own directory so
   it travels with the media. Written per destination.
 - **ASC MHL** — the format the ASC publishes and ARRI recommends. A numbered

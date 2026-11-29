@@ -27,6 +27,11 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A filename could run as a formula in the CSV report.** A cell starting
+  with `=`, `+`, `-`, `@`, a tab or a carriage return (a file called
+  `=HYPERLINK(...)`, or media metadata) was evaluated when the CSV was opened
+  in a spreadsheet. Such text cells now carry a leading apostrophe; numbers and
+  the header are unchanged. The `resolve --csv` table gets the same treatment.
 - **The ASC MHL chain file was rebuilt from scratch on every write.** It
   rehashed whatever generations were on disk, so a generation that had been
   edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
