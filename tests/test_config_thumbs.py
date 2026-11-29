@@ -133,3 +133,115 @@ def test_collect_returns_usable_host_facts():
 def test_ram_reading_is_plausible():
     total = sysinfo._ram_bytes()
     assert total == 0 or 256 * 1024**2 < total < 8 * 1024**4
+
+
+def test_memo_skips_a_suffix_that_never_decoded(tmp_path: Path, monkeypatch):
+    """BRAW without the Blackmagic SDK fails identically for every clip; the
+    first clip pays the failed probe, the rest of the job skips the four
+    doomed spawns each."""
+    monkeypatch.setattr(thumbs, "ffmpeg_path", lambda: "ffmpeg")
+    calls: list = []
+
+    class _Failed:
+        returncode = 1
+        stdout = ""
+        stderr = "decoder not found"
+
+    monkeypatch.setattr(thumbs.subprocess, "run",
+                        lambda cmd, **kwargs: calls.append(cmd) or _Failed())
+    media = MediaInfo(width=4096, height=2160, duration_sec=10.0)
+    memo = thumbs.DecoderMemo()
+
+    assert thumbs.extract(tmp_path / "A001.braw", media, tmp_path / "out",
+                          4, memo=memo) == []
+    assert len(calls) == 4
+
+    # Same suffix, case-insensitive: not one more spawn.
+    assert thumbs.extract(tmp_path / "A002.BRAW", media, tmp_path / "out",
+                          4, memo=memo) == []
+    assert len(calls) == 4
+
+    # A different suffix still gets its chance.
+    thumbs.extract(tmp_path / "C001.mov", media, tmp_path / "out", 4, memo=memo)
+    assert len(calls) == 8
+
+
+def test_memo_learns_nothing_from_a_skip(tmp_path: Path, monkeypatch):
+    """No ffmpeg and no video stream never attempted a decode, so they prove
+    nothing about the decoder."""
+    media = MediaInfo(width=1920, height=1080, duration_sec=10.0)
+    memo = thumbs.DecoderMemo()
+
+    monkeypatch.setattr(thumbs, "ffmpeg_path", lambda: None)
+    thumbs.extract(tmp_path / "clip.braw", media, tmp_path / "out", memo=memo)
+    assert not memo.is_dead(tmp_path / "clip.braw")
+
+    monkeypatch.setattr(thumbs, "ffmpeg_path", lambda: "ffmpeg")
+    audio = MediaInfo(duration_sec=10.0)
+    thumbs.extract(tmp_path / "take.wav", audio, tmp_path / "out", memo=memo)
+    assert not memo.is_dead(tmp_path / "take.wav")
+
+
+def _failing_ffmpeg(monkeypatch, bad: set[str]):
+    """Fake ffmpeg that fails for clips whose name is in `bad` and writes a
+    frame for every other clip."""
+    monkeypatch.setattr(thumbs, "ffmpeg_path", lambda: "ffmpeg")
+    calls: list = []
+
+    class _Result:
+        def __init__(self, returncode):
+            self.returncode = returncode
+            self.stdout = ""
+            self.stderr = ""
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        name = Path(cmd[cmd.index("-i") + 1]).name
+        if name in bad:
+            return _Result(1)
+        Path(cmd[-1]).write_bytes(b"jpeg")
+        return _Result(0)
+
+    monkeypatch.setattr(thumbs.subprocess, "run", run)
+    return calls
+
+
+def test_one_bad_clip_does_not_silence_its_suffix(tmp_path: Path, monkeypatch):
+    _failing_ffmpeg(monkeypatch, {"bad.mov"})
+    media = MediaInfo(width=1920, height=1080, duration_sec=10.0)
+    memo = thumbs.DecoderMemo()
+    out = tmp_path / "out"
+
+    assert thumbs.extract(tmp_path / "bad.mov", media, out, 2, memo=memo) == []
+    assert not memo.is_dead(tmp_path / "bad.mov")
+    assert len(thumbs.extract(tmp_path / "good1.mov", media, out, 2, memo=memo)) == 2
+    assert len(thumbs.extract(tmp_path / "good2.mov", media, out, 2, memo=memo)) == 2
+
+
+def test_three_consecutive_failures_trip_the_memo(tmp_path: Path, monkeypatch):
+    calls = _failing_ffmpeg(monkeypatch, {"a.mov", "b.mov", "c.mov"})
+    media = MediaInfo(width=1920, height=1080, duration_sec=10.0)
+    memo = thumbs.DecoderMemo()
+    out = tmp_path / "out"
+
+    for name in ("a.mov", "b.mov"):
+        thumbs.extract(tmp_path / name, media, out, 2, memo=memo)
+    assert not memo.is_dead(tmp_path / "x.mov")
+    thumbs.extract(tmp_path / "c.mov", media, out, 2, memo=memo)
+    assert memo.is_dead(tmp_path / "x.mov")
+    assert memo.pop_tripped() == [".mov"]
+
+    spawned = len(calls)
+    assert thumbs.extract(tmp_path / "good.mov", media, out, 2, memo=memo) == []
+    assert len(calls) == spawned
+
+
+def test_a_success_resets_the_failure_count(tmp_path: Path, monkeypatch):
+    _failing_ffmpeg(monkeypatch, {"a.mov", "b.mov", "c.mov", "d.mov"})
+    media = MediaInfo(width=1920, height=1080, duration_sec=10.0)
+    memo = thumbs.DecoderMemo()
+    out = tmp_path / "out"
+
+    for name in ("a.mov", "b.mov", "good.mov", "c.mov", "d.mov"):
+        thumbs.extract(tmp_path / name, media, out, 2, memo=memo)
+    assert not memo.is_dead(tmp_path / "x.mov")

@@ -120,6 +120,8 @@ def test_to_options_carries_settings_through(tmp_path: Path):
         excludes=["*.tmp"],
         preserve_structure=False,
         skip_existing=True,
+        paranoid=True,
+        replace_existing=True,
     )
     options = preset.to_options(job_name="A001")
 
@@ -130,6 +132,8 @@ def test_to_options_carries_settings_through(tmp_path: Path):
     assert options.job_name == "A001"
     assert options.preserve_structure is False
     assert options.skip_existing is True
+    assert options.paranoid is True
+    assert options.replace_existing is True
     assert "*.tmp" in options.excludes
     assert ".DS_Store" in options.excludes    # defaults still applied
 
@@ -184,7 +188,7 @@ def test_nonsense_types_fall_back_rather_than_raise():
     assert preset.retry_attempts == 3
     assert preset.excludes == []
     assert preset.algorithm in ALGORITHMS
-    assert preset.verification is VerificationMode.SOURCE_ONLY
+    assert preset.verification is VerificationMode.FULL
 
 
 def test_an_explicitly_empty_report_list_is_respected():
@@ -192,3 +196,43 @@ def test_an_explicitly_empty_report_list_is_respected():
     key should fall back to the default."""
     assert Preset.from_dict({"reports": []}).reports == []
     assert Preset.from_dict({}).reports == ["pdf"]
+
+
+def test_proxies_first_defaults_on_and_survives_a_round_trip():
+    assert Preset(name="p").proxies_first is True
+
+    preset = Preset(name="p", proxies_first=False)
+    assert Preset.from_dict(preset.to_dict()).proxies_first is False
+    assert preset.to_options().proxies_first is False
+
+
+def test_presets_written_before_the_option_existed_get_the_new_default():
+    """An old config has no key, and must not silently keep the old order."""
+    assert Preset.from_dict({"name": "legacy"}).proxies_first is True
+    # A null value is what a hand-edited config produces; it falls back too.
+    assert Preset.from_dict({"name": "legacy", "proxies_first": None}).proxies_first is True
+
+def test_paranoid_survives_a_save_and_reload(tmp_path: Path):
+    """It changes what "Verified" is worth, so it has to persist with the
+    preset rather than being re-chosen each time."""
+    store = PresetStore(tmp_path / "presets.json")
+    store.presets = [Preset(name="Irreplaceable", destinations=[tmp_path / "d"],
+                            paranoid=True)]
+    store.save()
+
+    assert PresetStore(tmp_path / "presets.json").presets[0].paranoid is True
+    # And a preset written before the option existed still loads.
+    assert Preset.from_dict({"name": "old"}).paranoid is False
+
+
+def test_replace_existing_survives_a_save_and_reload_and_defaults_off(tmp_path: Path):
+    store = PresetStore(tmp_path / "presets.json")
+    store.presets = [Preset(name="Ingest", destinations=[tmp_path / "d"],
+                            replace_existing=True)]
+    store.save()
+
+    assert PresetStore(tmp_path / "presets.json").presets[0].replace_existing is True
+    assert Preset(name="new").replace_existing is False
+    assert Preset(name="new").to_options().replace_existing is False
+    # A preset written before the option existed still loads, refusing.
+    assert Preset.from_dict({"name": "old"}).replace_existing is False

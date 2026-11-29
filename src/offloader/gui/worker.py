@@ -8,6 +8,7 @@ progress readout meaningless.
 from __future__ import annotations
 
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -17,15 +18,14 @@ from PySide6.QtCore import QObject, QThread, Signal
 from .. import engine, history, naming
 from ..models import Job
 from ..presets import Preset
-from ..reports import WRITERS
+from ..reports import paperwork
+from ..volumes import default_source_name
 
-REPORT_FILENAMES = {
-    "pdf": "JobReport.pdf",
-    "csv": "JobReport.csv",
-    "mhl": "JobReport.mhl",
-    "ascmhl": "ascmhl",
-    "html": "JobReport.html",
-}
+#: Trailing window over which throughput is measured. Long enough to smooth
+#: per-chunk jitter, short enough that a stall shows up within seconds.
+RATE_WINDOW_SEC = 5.0
+
+REPORT_FILENAMES = paperwork.REPORT_FILENAMES
 
 
 class JobState(str, Enum):
@@ -50,6 +50,9 @@ class QueueItem:
     source: Path
     name: str
     preset: Preset
+    #: The job's own name, without the suffix auto-naming adds to a taken
+    #: one. What the manifests record; see `Job.identity`.
+    identity: str | None = None
     state: JobState = JobState.QUEUED
     fraction: float = 0.0
     stage: str = ""
@@ -62,6 +65,8 @@ class QueueItem:
     reports: list[Path] = field(default_factory=list)
     error: str | None = None
     control: engine.JobControl = field(default_factory=engine.JobControl)
+    #: (monotonic time, job bytes done) samples inside the trailing window.
+    _samples: deque = field(default_factory=deque, repr=False)
 
     @property
     def elapsed(self) -> float:
@@ -69,10 +74,36 @@ class QueueItem:
             return 0.0
         return (self.finished_at or time.monotonic()) - self.started_at
 
+    def record_progress(self, bytes_done: int) -> None:
+        """Feed the throughput window. Called on every progress event."""
+        now = time.monotonic()
+        if self._samples and bytes_done < self._samples[-1][1]:
+            # The counter went backwards, a new stage started counting from
+            # zero. A delta across that boundary would be negative garbage.
+            self._samples.clear()
+        self._samples.append((now, bytes_done))
+        while self._samples and now - self._samples[0][0] > RATE_WINDOW_SEC:
+            self._samples.popleft()
+
     @property
     def rate_bytes_per_sec(self) -> float:
-        elapsed = self.elapsed
-        return self.bytes_done / elapsed if elapsed > 0.5 else 0.0
+        """Throughput over the trailing window, not the life of the job.
+
+        A lifetime average (`bytes_done / elapsed`) folds the pre-copy scan and
+        every between-file probe stall into the number forever: a slow first
+        minute reads as a slow job for the rest of the offload, and the ETA
+        derived from it is wrong in the same direction. The window forgets.
+        Measured against `now` rather than the newest sample, so a stall shows
+        as a rate falling toward zero instead of freezing at its last value.
+        """
+        if not self._samples:
+            return 0.0
+        now = time.monotonic()
+        oldest_time, oldest_bytes = self._samples[0]
+        span = now - oldest_time
+        if span < 0.5 or now - self._samples[-1][0] > RATE_WINDOW_SEC:
+            return 0.0
+        return max(0, self.bytes_done - oldest_bytes) / span
 
     @property
     def eta_seconds(self) -> float | None:
@@ -122,7 +153,8 @@ class _Runner(QThread):
     def run(self) -> None:  # noqa: D102 - QThread entry point
         item = self._item
         try:
-            options = item.preset.to_options(job_name=item.name)
+            options = item.preset.to_options(job_name=item.name,
+                                             job_identity=item.identity)
             job = engine.run(item.source, options, self._on_progress, item.control)
             reports = self._write_reports(job, item.preset)
             self.completed.emit(item.identifier, job, reports, None)
@@ -132,41 +164,12 @@ class _Runner(QThread):
     def _write_reports(self, job: Job, preset: Preset) -> list[Path]:
         if job.cancelled or not preset.reports or not job.destination_roots:
             return []
-        out_dir = job.destination_roots[0] / f"{job.name}_Reports"
-        written: list[Path] = []
-        for key in preset.reports:
-            writer = WRITERS.get(key)
-            if writer is None:
-                continue
-            try:
-                written.append(writer(job, out_dir / REPORT_FILENAMES[key],
-                                      logo=preset.logo, footer=preset.footer))
-            except Exception:
-                # A report that fails to render must not invalidate a good copy.
-                continue
-
-        if "ascmhl" in preset.reports:
-            from ..ascmhl import write_manifest
-            for index, root in enumerate(job.destination_roots[1:], start=1):
-                try:
-                    written.append(write_manifest(job, root,
-                                                  destination_index=index))
-                except Exception:
-                    continue
-
-        if "mhl" in preset.reports:
-            # Each copy needs its own manifest, or the second destination has
-            # nothing to re-verify itself against.
-            for index, root in enumerate(job.destination_roots[1:], start=1):
-                target = root / f"{job.name}_Reports" / REPORT_FILENAMES["mhl"]
-                if target.parent == out_dir:
-                    continue
-                try:
-                    written.append(WRITERS["mhl"](job, target,
-                                                  destination_index=index))
-                except Exception:
-                    continue
-        return written
+        # The shared writer: one manifest inside every destination, never
+        # over an existing one, and every failure recorded on the job so the
+        # queue row and the completion summary show it. A report that fails
+        # to render still never changes a file's status.
+        return paperwork.write_reports(job, list(preset.reports),
+                                       logo=preset.logo, footer=preset.footer)
 
 
 class QueueController(QObject):
@@ -189,14 +192,20 @@ class QueueController(QObject):
     # ---------------------------------------------------------------- queue
     def enqueue(self, source: Path, preset: Preset, name: str | None = None) -> QueueItem:
         source = Path(source)
-        resolved = name or naming.build(
-            preset.naming_template, source, taken=self._taken_names()
-        )
+        if name:
+            resolved = identity = name
+        else:
+            resolved, identity = naming.build_with_identity(
+                preset.naming_template, source,
+                volume_label=default_source_name(source),
+                taken=self._taken_names()
+            )
         item = QueueItem(
             identifier=self._next_id,
             source=source,
             name=resolved,
             preset=preset,
+            identity=identity,
         )
         self._next_id += 1
         self.items.append(item)
@@ -312,6 +321,7 @@ class QueueController(QObject):
         item.current_file = filename
         item.bytes_done = done
         item.bytes_total = total
+        item.record_progress(done)
         self.itemChanged.emit(identifier)
 
     def _on_completed(self, identifier: int, job: Job | None,

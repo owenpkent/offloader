@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from offloader import volumes
+
+# Drive letters and UNC shares only exist as path roots on Windows; elsewhere
+# `Path("E:\\")` is an ordinary relative name.
+windows_paths = pytest.mark.skipif(sys.platform != "win32",
+                                   reason="Windows path roots")
 
 
 def test_list_volumes_finds_the_system_drive():
@@ -105,6 +111,48 @@ def test_a_firmlinked_system_volume_is_not_a_card(tmp_path: Path, monkeypatch):
     assert not volumes.detect_camera_card(alias, "removable")
 
 
+@windows_paths
+def test_unc_share_root_is_named_without_a_volume_query(monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(volumes, "volume_label",
+                        lambda path: calls.append(path) or "LABEL")
+    assert volumes.default_source_name(Path("\\\\srv\\footage")) == "footage"
+    assert volumes.default_source_name(Path("\\\\srv\\footage\\A001")) == "A001"
+    assert calls == []
+
+
+@windows_paths
+def test_a_drive_root_is_named_by_its_volume_label(monkeypatch):
+    monkeypatch.setattr(volumes, "volume_label", lambda path: "A003")
+    assert volumes.default_source_name(Path("E:\\")) == "A003"
+
+
+def test_volume_label_sets_and_restores_the_thread_error_mode(monkeypatch):
+    import ctypes
+
+    events: list = []
+
+    class _Kernel32:
+        def SetThreadErrorMode(self, mode, previous):
+            events.append(("mode", mode if previous is not None else "restore"))
+            return 1
+
+        def GetVolumeInformationW(self, *args):
+            events.append(("query",))
+            raise OSError("boom")
+
+    class _Windll:
+        kernel32 = _Kernel32()
+
+    monkeypatch.setattr(volumes.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(ctypes, "windll", _Windll(), raising=False)
+    with pytest.raises(OSError):
+        volumes.volume_label(Path("E:\\"))
+
+    # Guard first, query inside it, previous mode restored even on failure.
+    assert events == [("mode", 3), ("query",), ("mode", "restore")]
+
+
 _MOUNTINFO_SAMPLE = r"""\
 26 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
 27 26 0:6 / /dev rw - devtmpfs udev rw
@@ -188,3 +236,48 @@ def test_linux_still_skips_overlay_mounts_elsewhere(tmp_path, monkeypatch):
         "2 1 0:51 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw\n"
         "3 1 0:52 / /mnt/ctr rw - overlay overlay rw\n")
     assert set(found) == {"/"}
+
+
+def _as_linux(tmp_path, monkeypatch, text=_MOUNTINFO_SAMPLE):
+    table = tmp_path / "mountinfo"
+    table.write_text(text)
+    monkeypatch.setattr(volumes, "_MOUNTINFO", str(table))
+    monkeypatch.setattr(volumes.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(volumes, "_linux_device_is_removable", lambda major_minor: False)
+
+
+def test_linux_roots_come_from_the_mount_table_and_touch_no_volume(
+        tmp_path, monkeypatch):
+    """`list_roots` is what the panel calls before it probes anything, so a
+    share that has gone away must not be able to hold it up."""
+    _as_linux(tmp_path, monkeypatch)
+
+    def touched(root):
+        raise AssertionError(f"listing roots asked {root} for its size")
+
+    monkeypatch.setattr(volumes, "_usage", touched)
+    roots = {root.as_posix(): kind for root, kind in volumes.list_roots()}
+    assert roots["/media/owen/A001"] == "removable"
+    assert roots["/srv/nas"] == "network"
+    assert roots["/"] == "fixed"
+    assert "/dev" not in roots and "/media/owen" not in roots
+
+
+def test_a_linux_probe_names_the_filesystem_from_the_mount_table(
+        tmp_path, monkeypatch):
+    _as_linux(tmp_path, monkeypatch)
+    monkeypatch.setattr(volumes, "_usage", lambda root: (1000, 400))
+    volume = volumes.probe_volume(Path("/media/owen/A001"), "removable")
+    assert (volume.filesystem, volume.drive_type, volume.total_bytes) == (
+        "exfat", "removable", 1000)
+    # A mount with no capacity is not listed, as on every other platform.
+    monkeypatch.setattr(volumes, "_usage", lambda root: (0, 0))
+    assert volumes.probe_volume(Path("/media/owen/A001"), "removable") is None
+
+
+def test_linux_without_a_mount_table_scans_the_usual_parents(tmp_path, monkeypatch):
+    _as_linux(tmp_path, monkeypatch)
+    monkeypatch.setattr(volumes, "_MOUNTINFO", str(tmp_path / "absent"))
+    fallback = [(Path("/"), "fixed")]
+    monkeypatch.setattr(volumes, "_posix_roots", lambda: fallback)
+    assert volumes.list_roots() == fallback
