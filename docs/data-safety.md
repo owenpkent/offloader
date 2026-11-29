@@ -259,11 +259,46 @@ Supersession runs one way only:
   manifest: the folder above `<name>_Reports*`, or the folder above `ascmhl/`.
   A manifest for a subfolder (another job whose destination was
   `dst/Clips`) does not answer one for `dst`, even about the same file.
-- Directory hash failures are not touched, so the ASC MHL false alarm after a
-  `--skip-existing` rerun (below) still fails.
+- Directory hash failures are not touched: a manifest that has them still
+  fails.
 
 Verifying a single `.mhl` file checks that file alone, so its unhashed entries
-fail as before.
+fail as before. An ASC MHL generation is the exception, since it is never the
+whole record on its own: see "An ASC MHL history is verified as one" below.
+
+### An ASC MHL history is verified as one
+
+A generation lists only what its own run handled. Card A002 offloaded into the
+root card A001 used writes a generation that lists A002's files alone, and a
+`--skip-existing` rerun writes one that lists only what it copied. `verify`
+used to check only the newest generation, so a clip A001's run had recorded
+as failed or unhashed was never looked at and the tree read VERIFIED, and a
+copy the rerun skipped was never re-hashed, however corrupt.
+
+`verify` now reads every generation of a history as one view. Each path that
+any generation lists is judged by the latest generation that lists it:
+
+- A path whose latest record is labelled `failed`, or has no hash, fails as
+  `no hash`, unless a later generation lists it with a hash that matches.
+- A path whose latest record has a hash is checked against it, missing,
+  mismatched and unreadable all failing, even when the newest generation does
+  not list it. The verdict names the generation the record came from.
+- Each file is hashed once per history, however many generations list it.
+- An earlier generation that cannot be read stops `verify` with an error
+  (exit `2`) rather than being skipped, since it may hold the only record of
+  a failure.
+
+This also happens when the newest generation is passed as a file: it stands
+for the history up to itself. Directory and root hashes are still the newest
+generation's own, recomputed over the files it lists, because that is all
+they ever covered; a file recorded only in an earlier generation is checked
+by its file hash and does not move a directory hash.
+
+Still not covered: the directory hashes an *earlier* generation recorded are
+not rechecked, so a rename of a file only an earlier generation lists is
+caught as a missing file, not as a structure change. A path is matched by its
+text, so a generation that renamed a file is not linked to the old name.
+Generations are ordered by their sequence number, not by date.
 
 ### A manifest is never overwritten
 
@@ -346,9 +381,9 @@ known.
   safety one, and should not be used on a tree whose integrity is in question.
   Skipped files are left out of the rerun's manifest and the job reads
   `Incomplete` (CLI exit `4`). An earlier classic manifest that covered them is
-  kept and still checked; an ASC MHL history checks only its newest
-  generation, which omits them, so its directory hashes fail `verify` after such
-  a rerun (a false alarm, in the safe direction).
+  kept and still checked, and so is an earlier ASC MHL generation that covered
+  them: a history is verified as one view (see above), so the skipped files
+  are re-hashed against the generation that last recorded them.
 - **Concurrent instances.** One app instance serialises its queue. Two instances
   pointed at the same destination are not coordinated.
 - **Duplicate detection is a heuristic.** The fingerprint is the source's

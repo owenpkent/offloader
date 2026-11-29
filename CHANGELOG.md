@@ -35,6 +35,13 @@ project uses [semantic versioning][semver].
   modification date. A folder marker, which records neither, is superseded
   only by a manifest naming the same job; ASC MHL records no job name, so
   its markers are never superseded.
+- **An ASC MHL history hid what its earlier generations recorded.** `verify`
+  checked only the newest generation, so a clip an earlier card's run had
+  recorded as failed passed once a second card wrote a generation of its own,
+  and files a `--skip-existing` rerun skipped were never re-hashed. A history
+  is now verified as one view: each path is judged by the latest generation
+  that lists it, each file is hashed once, and an earlier generation that
+  cannot be read is an error.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

@@ -32,6 +32,7 @@ from . import longpath
 from .ascmhl import ASCMHL_DIRNAME
 from .ascmhl import NAMESPACE as ASCMHL_NAMESPACE
 from .ascmhl import directory_hashes as ascmhl_directory_hashes
+from .ascmhl import existing_manifests as ascmhl_existing_manifests
 from .engine import DEFAULT_EXCLUDES, is_excluded
 from .hashers import ALGORITHMS, get_algorithm, hash_file
 from .integrity import evict_from_cache
@@ -68,24 +69,30 @@ class FileVerdict:
     #: which answers an entry this manifest could not check. Only ever set on
     #: a `NO_CHECKSUM` verdict; see `supersede`.
     superseded_by: Path | None = None
+    #: The earlier ASC MHL generation this entry's latest record is in, when
+    #: the generation being verified does not list the file. `None` for an
+    #: entry of the manifest itself.
+    recorded_in: Path | None = None
 
     @property
     def ok(self) -> bool:
         return self.result is EntryResult.OK
 
     def describe(self) -> str:
+        where = (f"  (recorded in {self.recorded_in.name})"
+                 if self.recorded_in is not None else "")
         if self.superseded_by is not None:
-            return (f"superseded {self.path}  (no hash here; superseded by "
+            return (f"superseded {self.path}{where}  (no hash here; superseded by "
                     f"{self.superseded_by})")
         if self.result is EntryResult.OK:
-            return f"ok        {self.path}"
+            return f"ok        {self.path}{where}"
         if self.result is EntryResult.MISSING:
-            return f"MISSING   {self.path}"
+            return f"MISSING   {self.path}{where}"
         if self.result is EntryResult.UNREADABLE:
-            return f"UNREADABLE {self.path}  ({self.detail})"
+            return f"UNREADABLE {self.path}  ({self.detail}){where}"
         if self.result is EntryResult.NO_CHECKSUM:
-            return f"no hash   {self.path}"
-        return (f"MISMATCH  {self.path}\n"
+            return f"no hash   {self.path}{where}"
+        return (f"MISMATCH  {self.path}{where}\n"
                 f"            expected {self.expected}\n"
                 f"            actual   {self.actual}")
 
@@ -241,9 +248,11 @@ _TAG_TO_ALGORITHM = {
 def find_manifests(root: Path) -> list[Path]:
     """Every manifest worth checking under `root`, newest last.
 
-    An ASC MHL history holds one manifest per generation, all covering the same
-    files. Only the newest is returned, so verifying a three-generation history
-    hashes the media once rather than three times.
+    An ASC MHL history holds one manifest per generation. Only the newest is
+    returned, and `verify_manifest` reads the earlier generations through it
+    as one merged view, so a three-generation history hashes each file once
+    rather than three times and still checks what only an older generation
+    records.
     """
     root = Path(root)
     histories: dict[Path, list[Path]] = {}
@@ -269,6 +278,9 @@ class _Entry(NamedTuple):
     size: int | None
     #: The source file's last-modification date, `None` when not recorded.
     modified: _dt.datetime | None
+    #: The earlier ASC MHL generation the entry came from, `None` when it is
+    #: the manifest's own. See `_earlier_generation_entries`.
+    recorded_in: Path | None = None
 
 
 def _moment(text: str | None) -> _dt.datetime | None:
@@ -336,9 +348,20 @@ def verify_manifest(
     and not a failure, because a shared root legitimately holds other jobs. A
     rename still fails, as a missing listed file, with the new name shown
     alongside it as unlisted.
+
+    An ASC MHL generation is read together with the generations before it in
+    its history, so passing the newest one verifies the whole history: each
+    path is judged by the latest generation that lists it, and each file is
+    hashed once. Directory hashes stay the verified generation's own.
     """
     manifest = Path(manifest)
     entries = list(_entries(manifest))
+    parsed = _ascmhl_root(manifest)
+    if parsed is not None:
+        # One view of the whole history, see `_earlier_generation_entries`.
+        # Appended after the manifest's own entries, so the algorithm below
+        # is still this generation's whenever it hashed anything.
+        entries += _earlier_generation_entries(manifest, entries)
     report = VerifyReport(manifest=manifest,
                           algorithm=next((e.algorithm for e in entries if e.algorithm),
                                          "unknown"))
@@ -346,7 +369,6 @@ def verify_manifest(
     # ASC MHL keeps its manifests in `ascmhl/` at the root of the managed data,
     # so the folder above is what the recorded paths are relative to.
     managed_root = manifest.parent.parent
-    parsed = _ascmhl_root(manifest)
     listed = {e.path.resolve() for e in entries}
     report.root = (managed_root if parsed is not None
                    else _described_root(manifest, listed))
@@ -367,13 +389,18 @@ def verify_manifest(
     #: re-reported as a fresh failure for every directory above it.
     unsound: set[str] = set()
 
-    def note(path: Path, digest: str | None) -> str | None:
+    def note(entry: _Entry, digest: str | None) -> str | None:
         """Record what a file hashes to now, a `digest` of `None` meaning it
-        cannot stand as evidence at all. Returns the key it was filed under."""
-        if ascmhl_root is None:
+        cannot stand as evidence at all. Returns the key it was filed under.
+
+        Only the verified generation's own entries are noted. Its directory
+        hashes cover its own files and nothing an earlier generation listed,
+        so folding those in would fail every directory above them in a tree
+        that is exactly as recorded."""
+        if ascmhl_root is None or entry.recorded_in is not None:
             return None
         try:
-            relative = path.relative_to(managed_root).as_posix()
+            relative = entry.path.relative_to(managed_root).as_posix()
         except ValueError:
             return None
         if digest is None:
@@ -394,7 +421,9 @@ def verify_manifest(
 
     for index, entry in enumerate(entries):
         path, algorithm_key, expected = entry.path, entry.algorithm, entry.digest
-        expected_size, expected_modified = entry.size, entry.modified
+        as_recorded = dict(expected_size=entry.size,
+                           expected_modified=entry.modified,
+                           recorded_in=entry.recorded_in)
         if progress:
             progress(index, len(entries), path)
 
@@ -404,16 +433,14 @@ def verify_manifest(
             # reason. Deliberately not noted either way. The recorded size and
             # date are kept: `supersede` needs them to tell a rerun of the same
             # card from a different card's file at the same path.
-            report.verdicts.append(FileVerdict(
-                path, EntryResult.NO_CHECKSUM, expected_size=expected_size,
-                expected_modified=expected_modified))
+            report.verdicts.append(FileVerdict(path, EntryResult.NO_CHECKSUM,
+                                               **as_recorded))
             continue
         if not longpath.exists(path):
-            note(path, None)
+            note(entry, None)
             report.verdicts.append(
                 FileVerdict(path, EntryResult.MISSING, expected=expected,
-                            expected_size=expected_size,
-                            expected_modified=expected_modified))
+                            **as_recorded))
             continue
 
         try:
@@ -422,27 +449,24 @@ def verify_manifest(
                 _evict(path)
             actual = hash_file(path, algorithm_key)
         except OSError as exc:
-            note(path, None)
+            note(entry, None)
             report.verdicts.append(
                 FileVerdict(path, EntryResult.UNREADABLE, expected=expected,
-                            expected_size=expected_size,
-                            expected_modified=expected_modified,
-                            detail=str(exc)))
+                            detail=str(exc), **as_recorded))
             continue
 
         # Case-folded for hex, exact for C4. An MHL is an interchange format,
         # and plenty of tools write their hex uppercase: comparing those with
         # `==` calls every byte-identical file a mismatch.
         matched = get_algorithm(algorithm_key).digests_match(actual, expected)
-        relative = note(path, actual)
+        relative = note(entry, actual)
         if not matched and relative is not None:
             unsound.add(relative)
         report.verdicts.append(FileVerdict(
             path,
             EntryResult.OK if matched else EntryResult.MISMATCH,
-            expected=expected, actual=actual,
-            expected_size=expected_size, actual_size=actual_size,
-            expected_modified=expected_modified,
+            expected=expected, actual=actual, actual_size=actual_size,
+            **as_recorded,
         ))
 
     # Listing only (see the docstring): unlisted files are reported, never
@@ -666,6 +690,70 @@ def _ascmhl_entries(manifest: Path, root: ET.Element) -> Iterator[_Entry]:
                 break
         yield _Entry(base / path_element.text.strip(), algorithm_key, digest,
                      size, _moment(path_element.get("lastmodificationdate")))
+
+
+_GENERATION_NUMBER = re.compile(r"^([0-9]+)_")
+
+
+def _earlier_generations(manifest: Path) -> list[Path]:
+    """The generations of `manifest`'s history up to it, oldest first, not
+    including `manifest` itself.
+
+    A generation numbered the same as `manifest` is included: a history with
+    two of one number is damaged, and leaving either out would hide what it
+    records. A manifest without a number (not one this tool or the spec names)
+    is taken as the newest, which is how `find_manifests` chose it.
+    """
+    if manifest.parent.name != ASCMHL_DIRNAME:
+        return []
+    match = _GENERATION_NUMBER.match(manifest.name)
+    own = int(match.group(1)) if match else None
+    itself = os.path.normcase(str(manifest.resolve()))
+    earlier: list[Path] = []
+    for candidate in ascmhl_existing_manifests(manifest.parent.parent):
+        if os.path.normcase(str(candidate.resolve())) == itself:
+            continue
+        number = int(_GENERATION_NUMBER.match(candidate.name).group(1))
+        if own is None or number <= own:
+            earlier.append(candidate)
+    return earlier
+
+
+def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entry]:
+    """What earlier generations of an ASC MHL history record and `manifest`
+    does not, the latest record of each path.
+
+    A generation lists only what its own run handled. Card A002 offloaded into
+    the root card A001 used writes a generation listing A002's files alone,
+    and a `--skip-existing` rerun one listing only what it copied. Checking
+    the newest generation by itself therefore passed a tree where A001's clip
+    had failed, and never rechecked the files the rerun skipped. So a history
+    is verified as one view: every path any generation lists, judged by the
+    latest generation that lists it. A path whose latest record is failed or
+    unhashed fails, exactly as an unhashed entry of the newest one does; one
+    whose latest record has a hash is checked against it.
+
+    An earlier generation that cannot be read is an error, never skipped: it
+    may be the only record of a failure.
+    """
+    seen = {_entry_key(entry.path) for entry in own}
+    found: list[_Entry] = []
+    for generation in reversed(_earlier_generations(manifest)):
+        try:
+            root = ET.parse(generation).getroot()
+        except ET.ParseError as exc:
+            raise ValueError(f"earlier generation {generation.name} of this "
+                             f"history cannot be read: {exc}") from exc
+        if root.tag != f"{{{ASCMHL_NAMESPACE}}}hashlist":
+            raise ValueError(f"earlier generation {generation.name} of this "
+                             "history is not an ASC MHL manifest")
+        for entry in _ascmhl_entries(generation, root):
+            key = _entry_key(entry.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(entry._replace(recorded_in=generation))
+    return found
 
 
 def _described_root(manifest: Path, listed: set[Path]) -> Path:

@@ -966,3 +966,146 @@ def test_the_job_name_comes_from_a_classic_manifest_and_never_from_ascmhl(
     history = ascmhl.write_manifest(job, dest)
     assert verify.verify_manifest(classic).job_name == "A001"
     assert verify.verify_manifest(history).job_name is None
+
+
+# ------------------- P1: an ASC MHL history is verified as one merged view
+
+
+def _only_history(dest: Path) -> Path:
+    (manifest,) = verify.find_manifests(dest)
+    return manifest
+
+
+def _generation(dest: Path, number: int) -> str:
+    return next(p.name for p in (dest / "ascmhl").glob(f"{number:04d}_*.mhl"))
+
+
+def test_a_failure_recorded_in_an_earlier_generation_still_fails(
+        tmp_path, monkeypatch, capsys):
+    """Card A001's clip failed and the first generation lists it unhashed.
+    Card A002 into the same root writes a second generation listing only its
+    own files. Only that one was checked, and the tree read VERIFIED."""
+    first_card = _card(tmp_path, {"Clips/C0001.MXF": os.urandom(4000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C0001.MXF")
+        assert _offload("--source", str(first_card), "--dest", str(dest),
+                        "--report", "ascmhl") == 1
+    second_card = _card(tmp_path, {"Clips/B0001.MXF": os.urandom(4000)},
+                        name="A002")
+    assert _offload("--source", str(second_card), "--dest", str(dest),
+                    "--report", "ascmhl") == 0
+    capsys.readouterr()
+
+    manifest = _only_history(dest)
+    assert manifest.name == _generation(dest, 2)
+    report = verify.verify_manifest(manifest)
+    assert [(v.path.name, v.result, v.recorded_in.name) for v in report.failures] == [
+        ("C0001.MXF", verify.EntryResult.NO_CHECKSUM, _generation(dest, 1))]
+    # The second generation's directory hashes never covered A001's clip.
+    assert report.directories and all(d.ok for d in report.directories)
+
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
+    out = capsys.readouterr().out
+    assert f"no hash   {dest / 'Clips' / 'C0001.MXF'}" in out
+    assert f"(recorded in {_generation(dest, 1)})" in out
+
+
+def test_a_hash_an_earlier_generation_marked_failed_still_fails(tmp_path):
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000),
+                            "C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    job = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = ascmhl.write_manifest(job, dest)
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(first)
+    for node in tree.getroot().iter(f"{namespace}hash"):
+        if node.find(f"{namespace}path").text == "C002.mov":
+            node.find(f"{namespace}xxh64").set("action", "failed")
+    tree.write(first, encoding="utf-8", xml_declaration=True)
+    other = _card(tmp_path, {"B001.mov": os.urandom(2000)}, name="A002")
+    ascmhl.write_manifest(engine.run(other, _options(dest, algorithm="xxh64")), dest)
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert [(v.path.name, v.result) for v in report.failures] == [
+        ("C002.mov", verify.EntryResult.NO_CHECKSUM)]
+
+
+def test_files_recorded_only_in_an_earlier_generation_are_rechecked(
+        tmp_path, capsys):
+    """A `--skip-existing` rerun's generation lists only what it copied, so
+    a corrupt or deleted copy it skipped was never looked at again."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(5000),
+                            "C002.mov": os.urandom(5000)})
+    dest = tmp_path / "dst"
+    assert _offload("--source", str(card), "--dest", str(dest),
+                    "--report", "ascmhl") == 0
+    (card / "C003.mov").write_bytes(os.urandom(4000))
+    assert _offload("--source", str(card), "--dest", str(dest),
+                    "--report", "ascmhl", "--skip-existing") == 4
+    _flip_one_byte(dest / "C001.mov")          # same size, wrong bytes
+    (dest / "C002.mov").unlink()
+    capsys.readouterr()
+
+    report = verify.verify_manifest(_only_history(dest))
+    earliest = _generation(dest, 1)
+    assert sorted((v.path.name, v.result, v.recorded_in and v.recorded_in.name)
+                  for v in report.verdicts) == [
+        ("C001.mov", verify.EntryResult.MISMATCH, earliest),
+        ("C002.mov", verify.EntryResult.MISSING, earliest),
+        ("C003.mov", verify.EntryResult.OK, None)]
+    assert report.directories and all(d.ok for d in report.directories)
+    assert not report.unlisted
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
+
+
+def test_a_history_hashes_each_file_once(tmp_path, monkeypatch):
+    card = _card(tmp_path, {"C001.mov": os.urandom(3000),
+                            "C002.mov": os.urandom(3000)})
+    other = _card(tmp_path, {"B001.mov": os.urandom(3000)}, name="A002")
+    dest = tmp_path / "dst"
+    for source in (card, card, other):
+        ascmhl.write_manifest(engine.run(source, _options(dest, algorithm="xxh64")),
+                              dest)
+    assert len(list((dest / "ascmhl").glob("*.mhl"))) == 3
+
+    hashed: list[str] = []
+    real = verify.hash_file
+    monkeypatch.setattr(verify, "hash_file",
+                        lambda path, *a, **k: (hashed.append(Path(path).name),
+                                               real(path, *a, **k))[1])
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed, report.summary()
+    assert sorted(hashed) == ["B001.mov", "C001.mov", "C002.mov"]
+
+
+def test_a_later_generation_answers_an_earlier_failure(tmp_path, monkeypatch):
+    card = _card(tmp_path, {"C001.mov": os.urandom(3000),
+                            "C002.mov": os.urandom(3000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C002.mov")
+        assert _offload("--source", str(card), "--dest", str(dest),
+                        "--report", "ascmhl") == 1
+    assert _offload("--source", str(card), "--dest", str(dest),
+                    "--report", "ascmhl") == 0
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed, report.summary()
+    assert all(v.recorded_in is None for v in report.verdicts)
+
+
+def test_an_unreadable_earlier_generation_is_an_error_not_a_pass(
+        tmp_path, capsys):
+    card = _card(tmp_path, {"C001.mov": os.urandom(3000)})
+    other = _card(tmp_path, {"B001.mov": os.urandom(3000)}, name="A002")
+    dest = tmp_path / "dst"
+    for source in (card, other):
+        ascmhl.write_manifest(engine.run(source, _options(dest, algorithm="xxh64")),
+                              dest)
+    (dest / "ascmhl" / _generation(dest, 1)).write_text("<hashlist", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="earlier generation"):
+        verify.verify_manifest(_only_history(dest))
+    assert cli.main(["verify", str(dest), "--quiet"]) == 2
+    assert "earlier generation" in capsys.readouterr().err
