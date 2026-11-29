@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import string
 from concurrent.futures import ThreadPoolExecutor
@@ -221,11 +222,154 @@ def _posix_probe(root: Path, drive_type: str) -> Volume | None:
     )
 
 
+#: Linux filesystems that are not storage: kernel interfaces, containers, snap
+#: loop images, and per-user FUSE plumbing (gvfs, portals).
+_LINUX_PSEUDO_FS = {
+    "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", "cgroup2",
+    "overlay", "squashfs", "autofs", "securityfs", "debugfs", "tracefs", "fusectl",
+    "configfs", "pstore", "bpf", "mqueue", "hugetlbfs", "binfmt_misc", "rpc_pipefs",
+    "efivarfs", "nsfs", "fuse.gvfsd-fuse", "fuse.portal", "fuse.snapfuse",
+    "fuse.lxcfs", "fuse.gvfs-fuse-daemon",
+}
+_LINUX_NETWORK_FS = {
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "glusterfs", "afs",
+    "davfs", "fuse.sshfs", "fuse.rclone",
+}
+_LINUX_OPTICAL_FS = {"iso9660", "udf"}
+_MOUNTINFO = "/proc/self/mountinfo"
+
+#: Mounts under these belong to the OS, not to a person plugging something in.
+_LINUX_SYSTEM_PREFIXES = (
+    "/boot", "/snap", "/var/snap", "/var/lib", "/usr", "/etc", "/proc", "/sys",
+    "/dev", "/run",
+)
+#: Where udisks and friends put removable media. Exempt from the list above,
+#: because /run/media sits under /run.
+_LINUX_MEDIA_PREFIXES = ("/media", "/run/media", "/mnt")
+
+
+def _unescape_mountinfo(field: str) -> str:
+    """mountinfo writes space, tab, newline and backslash as octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _under(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+
+def _linux_device_is_removable(major_minor: str) -> bool:
+    """Whether the block device behind a mount reports itself as removable.
+
+    A partition's `removable` flag lives on its parent disk. Device-mapper
+    devices (LUKS) have none, and read as not removable.
+    """
+    try:
+        device = (Path("/sys/dev/block") / major_minor).resolve()
+    except OSError:
+        return False
+    for candidate in (device, device.parent):
+        try:
+            return (candidate / "removable").read_text().strip() == "1"
+        except OSError:
+            continue
+    return False
+
+
+def _linux_table() -> list[tuple[str, str, str]]:
+    """(device numbers, mount point, filesystem) for each line of the
+    kernel's mount table. Raises OSError where there is no /proc."""
+    with open(_MOUNTINFO, encoding="utf-8", errors="replace") as handle:
+        lines = handle.read().splitlines()
+
+    table: list[tuple[str, str, str]] = []
+    for line in lines:
+        head, separator, tail = line.partition(" - ")
+        left, right = head.split(), tail.split()
+        if not separator or len(left) < 5 or len(right) < 2:
+            continue
+        table.append((left[2], _unescape_mountinfo(left[4]), right[0]))
+    return table
+
+
+def _linux_mounts() -> list[tuple[Path, str, str]]:
+    """(mount point, drive type, filesystem) for each mount worth listing.
+
+    Cards mount at /media/<user>/<LABEL> (or /run/media/<user>/<LABEL>), one
+    level below the directory the macOS-style scan in `_posix_roots` looks
+    at, so listing children of /media finds the user's directory and never the
+    card. The mount table names the real mount points, and gives the
+    filesystem type as well.
+
+    Reads the table and /sys only: no volume is touched, so a share that has
+    gone away cannot hold this up. Whether a mount has any capacity is the
+    probe's question.
+    """
+    found: list[tuple[Path, str, str]] = []
+    for major_minor, mount_point, fstype in _linux_table():
+        # The system root is always a candidate, even on overlayfs (containers,
+        # live systems): it is filtered only by the usage check in the probe.
+        if fstype in _LINUX_PSEUDO_FS and mount_point != "/":
+            continue
+        removable_path = _under(mount_point, _LINUX_MEDIA_PREFIXES)
+        if mount_point != "/" and not removable_path and _under(
+                mount_point, _LINUX_SYSTEM_PREFIXES):
+            continue
+
+        if fstype in _LINUX_NETWORK_FS:
+            drive_type = "network"
+        elif fstype in _LINUX_OPTICAL_FS:
+            drive_type = "optical"
+        elif mount_point == "/":
+            drive_type = "fixed"
+        elif removable_path or _linux_device_is_removable(major_minor):
+            drive_type = "removable"
+        else:
+            drive_type = "fixed"
+        found.append((Path(mount_point), drive_type, fstype))
+    return found
+
+
+def _linux_roots() -> list[tuple[Path, str]]:
+    return [(root, drive_type) for root, drive_type, _fstype in _linux_mounts()]
+
+
+def _linux_probe(root: Path, drive_type: str,
+                 filesystem: str | None = None) -> Volume | None:
+    """`_posix_probe`, with the filesystem the mount table names. Looked up
+    by mount point when the caller (the concurrent probe) has only the root."""
+    volume = _posix_probe(root, drive_type)
+    if volume is None:
+        return None
+    if filesystem is None:
+        try:
+            filesystem = next((fstype for _dev, mount_point, fstype in _linux_table()
+                               if Path(mount_point) == root), "")
+        except OSError:
+            filesystem = ""
+    volume.filesystem = filesystem
+    return volume
+
+
+def _linux_volumes() -> list[Volume]:
+    """Every Linux volume, probed one after another. `list_volumes` probes
+    the same roots concurrently, through `list_roots` and `probe_volume`."""
+    probed = (_linux_probe(root, drive_type, fstype)
+              for root, drive_type, fstype in _linux_mounts())
+    return [volume for volume in probed if volume is not None]
+
+
 def list_roots() -> list[tuple[Path, str]]:
     """Every mount point and its drive type, without touching any volume."""
     try:
-        return (_windows_roots() if platform.system() == "Windows"
-                else _posix_roots())
+        system = platform.system()
+        if system == "Windows":
+            return _windows_roots()
+        if system == "Linux":
+            try:
+                return _linux_roots()
+            except OSError:      # no /proc (some containers): scan the usual parents
+                return _posix_roots()
+        return _posix_roots()
     except Exception:
         return []
 
@@ -233,9 +377,12 @@ def list_roots() -> list[tuple[Path, str]]:
 def probe_volume(root: Path, drive_type: str) -> Volume | None:
     """Full details for one root, or None if it should not be listed."""
     try:
-        return (_windows_probe(root, drive_type)
-                if platform.system() == "Windows"
-                else _posix_probe(root, drive_type))
+        system = platform.system()
+        if system == "Windows":
+            return _windows_probe(root, drive_type)
+        if system == "Linux":
+            return _linux_probe(root, drive_type)
+        return _posix_probe(root, drive_type)
     except Exception:
         return None
 
