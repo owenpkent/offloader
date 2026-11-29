@@ -133,15 +133,17 @@ Exit status for `offload` (and, where they apply, `resolve`, `report` and
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Verified (or Copied under `--verify none`), and every report was written |
+| `0` | Verified, or Copied under `--verify none` with every file copied, and every report was written |
 | `1` | failed: a copy, verify or scan failure (a file failed, or a source folder could not be listed) |
 | `2` | error: usage, environment (such as a missing timeline adapter) or an unreadable manifest; nothing was attempted |
 | `3` | refused: an unsafe destination or control file; nothing was copied |
-| `4` | incomplete: nothing failed, but not everything asked for was verified (unresolved timeline references, an empty source, files skipped by `--skip-existing` and checked by size only) |
+| `4` | incomplete: nothing failed, but not everything asked for was verified or copied (unresolved timeline references, an empty source, any file skipped by `--skip-existing` and checked by size only), in every `--verify` mode including `none` |
 | `5` | the copies verified but a report or manifest could not be written |
 | `130` | cancelled: Ctrl+C or a control-file cancel |
 
-`report` exits `5` when a report could not be written and `0` otherwise.
+`report` exits `1` when its verdict is Failed (a failed or missing destination
+file, a source folder that could not be listed, a skipped link), `5` when a
+report could not be written, and `0` otherwise.
 
 ### Pausing a running job
 
@@ -217,8 +219,9 @@ checksums and reports as a card.
 
 Every reference gets one status: `present`, `substituted`, `gap`, `ambiguous`,
 `missing`, `offline`, `unsupported`, `external` or `generated`. Only `gap` is
-copied. While anything is unresolved (every status but `present`, `gap` and
-`generated`, plus a proxy whose frame counts could not be checked), `resolve`
+copied. While anything is unresolved (`ambiguous`, `missing`, `offline`,
+`unsupported` or `external`, or a `substituted` proxy whose frame counts could
+not be checked), `resolve`
 exits 4 and `offload` copies the gaps, lists what it could not supply in the
 terminal and every report, calls the job `Incomplete` and exits 4. See
 [docs/timeline.md](docs/timeline.md).
@@ -253,17 +256,25 @@ could be taken), so a destination missing a clip fails here; every manifest
 under the folder is checked, earlier runs' included. An entry a failed run could
 not hash is reported as superseded, and stops failing, once a newer manifest for
 the same destination lists that file with a hash that still matches and the
-same source size and modification date; a hashed entry is never superseded. See
+same source size and modification date; a hashed entry is never superseded. An
+entry that records neither a size nor a date (a file a cancelled job never
+reached, or a folder that could not be listed) is superseded only by a newer
+manifest naming the same job, so cancelling a job and running it again leaves
+the folder passing. See
 [`docs/data-safety.md`](docs/data-safety.md#a-manifest-lists-what-did-not-arrive).
 Given a folder, an entry pointing outside it fails as `OUTSIDE` and is not read;
 name the manifest file to verify it wherever its paths point.
 `--allow-cache` skips the page-cache eviction: faster, and may verify memory
 rather than the device.
 
-For an ASC MHL history it also recomputes the directory content and structure
-hashes, which is the only check that catches a rename or a moved file, every
-file involved still hashes exactly as recorded. See
-[`docs/ascmhl.md`](docs/ascmhl.md#directory-hashes).
+An ASC MHL history is verified as one view across all its generations, each
+path judged by the latest generation that lists it. Its directory content and
+structure hashes are recomputed too, so a renamed or moved file shows as a
+missing listed file with the directories above it changed, and the new name is
+listed as not in the manifest. See
+[`docs/ascmhl.md`](docs/ascmhl.md#directory-hashes). `verify` does not yet
+compare the generations with the chain file: a replaced or missing generation
+is reported when the next one is written, not here.
 
 ### Verification modes
 
@@ -295,7 +306,8 @@ which is why it is opt-in. See
 - **CSV**: one row per source/destination pair, with checksums, media
   metadata, the slate from whichever department wrote it (camera or sound), and
   status. For spreadsheets and ingest scripts. A text cell that begins with
-  `=`, `+`, `-`, `@`, a tab or a carriage return (a filename off a card can)
+  `=`, `+`, `-`, `@`, a tab, a carriage return, a line feed, or the full-width
+  forms of `=`, `+`, `-` and `@` (a filename off a card can)
   is written with a leading apostrophe so a spreadsheet shows it as text
   instead of running it as a formula; a script reading the CSV will see that
   apostrophe. Numbers and the header row are unchanged.
@@ -635,13 +647,13 @@ Full verification only when every present destination was hashed.
 
 ```sh
 pip install -e ".[dev]"
-pytest                      # 916 tests, ~20s
+pytest                      # 1301 tests, ~20s
 pytest --fuzz               # same suite, 3000 examples per property (~3 min)
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-916 tests at 89% line coverage. They cover formatting against the reference's
+1301 tests at 88% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,

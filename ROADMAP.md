@@ -39,8 +39,8 @@ example. BRAW metadata comes out of the container because ffprobe cannot read
 the format at all, and has been run over 510 real clips from two camera bodies.
 
 `offloader verify` re-checks the ASC MHL directory content and structure hashes,
-not only the file hashes, so a rename or a moved file, which every file hash
-agrees is fine, is reported as the structure-hash mismatch it is. See
+not only the file hashes, so a rename or a moved file is reported as a missing
+listed file and changed directories. See
 [`docs/ascmhl.md`](docs/ascmhl.md#directory-hashes).
 
 `--paranoid` reads every source file a second time and compares, which is the
@@ -69,7 +69,7 @@ than under another search root.
 
 Verifying directory hashes made a rename visible; it did not make it
 *explicable*. A renamed directory reports as one `MISSING` line and one
-`RENAMED` parent, with nothing saying the first became the second. The format
+`CHANGED` parent, with nothing saying the first became the second. The format
 has `previousPath` for exactly this and it is not written.
 
 *Where:* `ascmhl.py`, and `verify.py` to read it back.
@@ -136,8 +136,8 @@ would close it.
   junctions. robocopy does these well and they do not apply to camera media.
 - **Replacing the copy loop with robocopy.** Measured and rejected; see
   [`docs/performance.md`](docs/performance.md). It copies faster and emits no
-  checksums, so the verified workflow it implies makes two extra passes over the
-  data.
+  checksums, so the verified workflow it implies makes one extra pass over the
+  source.
 - **Cryptographic tamper evidence by default.** xxHash is chosen for accidental
   corruption, which is the actual threat. `--hash sha256` is there for anyone
   who needs the other thing.

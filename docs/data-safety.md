@@ -191,9 +191,9 @@ Unlisted files are a diagnostic, not a failure. What makes a missing clip fail i
 that the manifest lists it; see "A manifest lists what did not arrive" below.
 
 Where the manifest is an ASC MHL history, the directory hashes are recomputed
-too, and they catch the one class of change no checksum can. Rename a clip and
-every file still hashes exactly as recorded, the bytes did not move. The
-structure hash folds each name in with its hash, so it does not agree:
+too. Rename a clip and its bytes have not changed, but the path the manifest
+lists is gone: the file is reported missing, every directory above it as
+changed, and the new name as not in the manifest:
 
 ```
   3 checked: 1 missing, 2 ok; 2 of 2 directory hashes differ
@@ -434,7 +434,9 @@ Still not covered: the directory hashes an *earlier* generation recorded are
 not rechecked, so a rename of a file only an earlier generation lists is
 caught as a missing file, not as a structure change. A path is matched by its
 text, so a generation that renamed a file is not linked to the old name.
-Generations are ordered by their sequence number, not by date.
+Generations are ordered by their sequence number, not by date. And the
+generations are not compared with the chain file: see "What is still not
+protected".
 
 ### A manifest is never overwritten
 
@@ -513,6 +515,14 @@ safe direction.
 Stated plainly, because a list of guarantees is only useful if its edges are
 known.
 
+- **ASC MHL generations are not checked against the chain file.** `verify`
+  re-hashes files and recomputes directory hashes, but does not compare each
+  generation's C4 ID with `ascmhl_chain.xml`. A generation that was replaced
+  or has gone missing is reported when the next one is written (a job
+  warning), never by `verify`.
+- **Job warnings are not in the PDF, HTML or CSV reports.** The terminal
+  summary and the app show them when the job ends; the paperwork does not, so
+  a warning nobody read at the time is not on record afterwards.
 - **Controller and drive caches.** As above: `full` verification proves the
   operating system is not lying. It cannot prove the drive is not.
 - **Source read errors that return garbage instead of raising**, unless
@@ -665,10 +675,12 @@ The tool cannot enforce this, but it is what the tool is built to support:
 Do not erase the card until step 3 has passed on more than one copy.
 
 A script can key off `offload`'s exit status: `0` Verified (or Copied under
-`--verify none`) with every report written, `1` a file or source folder failed,
+`--verify none`, with every file copied) and every report written, `1` a file
+or source folder failed,
 `2` could not run, `3` destination or control file refused, `4` nothing failed
 but not everything was verified (unresolved timeline references, an empty
-source, an all-skipped `--skip-existing` rerun), `5` the copies verified but a
+source, a `--skip-existing` rerun that skipped any file), `5` the copies
+verified but a
 report or manifest could not be written, `130` cancelled (Ctrl+C or a
 control-file cancel). The full table is in the README.
 
