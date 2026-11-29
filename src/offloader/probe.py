@@ -21,8 +21,8 @@ from .util import format_clock, format_timecode
 MEDIA_EXTENSIONS = {
     ".mp4", ".mov", ".m4v", ".mxf", ".avi", ".mkv", ".mts", ".m2ts", ".mpg",
     ".mpeg", ".r3d", ".braw", ".ari", ".arx", ".dng", ".cine", ".crm", ".insv",
-    ".wav", ".aif", ".aiff", ".mp3", ".bwf",
-}
+    ".wav", ".aif", ".aiff", ".mp3",
+} | ixml.WAV_SUFFIXES
 
 _VIDEO_CODECS = {
     "h264": "H264/AVC",
@@ -177,6 +177,11 @@ def probe(path: Path, timeout: float = 30.0) -> MediaInfo:
         return MediaInfo()
 
 
+def _labelled_timecode(tc: str) -> str:
+    """A tag's timecode with its drop-frame label: `;` means DF, else NDF."""
+    return f"{tc} NDF" if ";" not in tc else f"{tc.replace(';', ':')} DF"
+
+
 def _probe(path: Path, timeout: float) -> MediaInfo:
     path = Path(path)
     if path.suffix.lower() == ".braw":
@@ -273,7 +278,7 @@ def _build(data: dict) -> MediaInfo:
             )
         )
         if tc:
-            info.timecode = f"{tc} NDF" if ";" not in tc else f"{tc.replace(';', ':')} DF"
+            info.timecode = _labelled_timecode(tc)
         elif info.fps:
             info.timecode = format_timecode(0, info.fps)
 
@@ -307,7 +312,7 @@ def _build(data: dict) -> MediaInfo:
         rate = info.audio_tracks[0].sample_rate_hz
         reference = _as_int(tags.get("time_reference"))
         if explicit:
-            info.timecode = explicit
+            info.timecode = _labelled_timecode(explicit)
         elif reference is not None and rate:
             info.timecode = format_clock(reference / rate)
 

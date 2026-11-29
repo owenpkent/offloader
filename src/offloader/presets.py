@@ -98,7 +98,8 @@ class Preset:
         self.last_used = _dt.datetime.now().isoformat(timespec="seconds")
 
     # ---------------------------------------------------------------- engine
-    def to_options(self, job_name: str | None = None) -> OffloadOptions:
+    def to_options(self, job_name: str | None = None,
+                   job_identity: str | None = None) -> OffloadOptions:
         return OffloadOptions(
             destinations=list(self.destinations),
             algorithm=self.algorithm,
@@ -109,6 +110,7 @@ class Preset:
             skip_existing=self.skip_existing,
             proxies_first=self.proxies_first,
             job_name=job_name,
+            job_identity=job_identity,
             # Metadata is cheap next to the copy itself and useful even when
             # thumbnails are switched off, so it is always collected — unless
             # this is a data-transfer preset, where OffloadOptions turns media
