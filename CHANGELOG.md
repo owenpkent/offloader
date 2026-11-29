@@ -256,6 +256,16 @@ project uses [semantic versioning][semver].
   of the relative path.
 - **An uppercase hex digest in a previous ASC MHL generation was recorded as
   `failed`.** The comparison is now case-insensitive for hex and exact for C4.
+- **A source on a network share survives its session dropping.** The retry
+  machinery reopened a dead handle and resumed from the last delivered chunk
+  already; the classifier just did not recognise a dropped SMB session as
+  transient, so the retry never fired and the file failed outright. The
+  network-mount codes now qualify — including `ERROR_UNEXP_NET_ERR`, which
+  Explorer reports as **0x8007003B** before abandoning the whole transfer, and
+  `ECONNRESET`, `ENETRESET`, `EPIPE` and `ESTALE` on a POSIX mount. Observed
+  offloading from a NAS over a VPN link: the path pings clean either side of
+  the drop, which is exactly why the retry is worth making. Recovery costs one
+  re-read of the chunk in flight.
 - **`offloader report` and `engine.rescan` now read the destination back.**
   They used to mark every present file Verified without hashing it. They now
   hash the destination bytes and mark a copy Verified only on a match, record a
