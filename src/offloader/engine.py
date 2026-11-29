@@ -299,6 +299,32 @@ class FileControl(JobControl):
     def state(self) -> str:
         return self._state
 
+    def assert_overwritable(self, target: Path | None = None) -> None:
+        """Refuse an existing path that is not a control file.
+
+        The same rules `claim` applies: not a directory, no larger than
+        `MAX_BYTES`, and empty or holding one of `STATES`. A missing path
+        passes; callers that need it to exist check that themselves.
+        """
+        target = target or Path(os.path.realpath(self.path))
+        if target.is_dir():
+            raise UnsafeControlFile(f"control file {self.path} is a directory")
+        if not target.exists():
+            return
+        size = target.stat().st_size
+        if size > self.MAX_BYTES:
+            raise UnsafeControlFile(
+                f"control file {self.path} is {size} bytes and is not a "
+                "control file; refusing to overwrite it")
+        try:
+            content = target.read_bytes().decode("utf-8").strip().lower()
+        except UnicodeDecodeError:
+            content = None
+        if content is None or (content and content not in self.STATES):
+            raise UnsafeControlFile(
+                f"control file {self.path} holds data that is not a control "
+                "word; refusing to overwrite it")
+
     def claim(self) -> None:
         """Write `run`, taking ownership of the path for this job.
 
@@ -329,19 +355,7 @@ class FileControl(JobControl):
                 handle.write(data)
             return
 
-        size = target.stat().st_size
-        if size > self.MAX_BYTES:
-            raise UnsafeControlFile(
-                f"control file {self.path} is {size} bytes and is not a "
-                "control file; refusing to overwrite it")
-        try:
-            content = target.read_bytes().decode("utf-8").strip().lower()
-        except UnicodeDecodeError:
-            content = None
-        if content is None or (content and content not in self.STATES):
-            raise UnsafeControlFile(
-                f"control file {self.path} holds data that is not a control "
-                "word; refusing to overwrite it")
+        self.assert_overwritable(target)
         with open(target, "wb") as handle:
             handle.write(data)
 

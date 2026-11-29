@@ -403,6 +403,7 @@ def test_control_command_writes_each_state(tmp_path: Path, capsys):
     from offloader import cli
 
     path = tmp_path / "job.control"
+    path.write_bytes(b"run\n")           # a job made it; the command never does
     for flag, word in (("--pause", "pause"), ("--resume", "run"),
                        ("--cancel", "cancel")):
         assert cli.main(["control", str(path), flag]) == 0
@@ -425,6 +426,7 @@ def test_control_command_writes_atomically(tmp_path: Path):
     from offloader import cli
 
     path = tmp_path / "job.control"
+    path.write_bytes(b"run\n")
     cli.main(["control", str(path), "--pause"])
     assert not list(tmp_path.glob("*.writing")), "staging file left behind"
     assert path.read_text(encoding="utf-8").strip() == "pause"
@@ -806,3 +808,60 @@ def test_a_cancelled_destination_never_verifies_from_its_manifests(
         assert verify.verify_manifest(manifest).passed
     for manifest in (second / "ascmhl").glob("*.mhl"):
         assert not verify.verify_manifest(manifest).passed
+
+
+# ------------------------------------------------ `offloader control` targets
+
+def _control_cli(*argv: str) -> int:
+    from offloader import cli
+
+    return cli.main(["control", *argv])
+
+
+def test_control_command_refuses_a_file_that_is_not_a_control_file(
+    tmp_path: Path, capsys,
+):
+    """A mistyped PATH naming a camera original must not become `cancel`."""
+    from offloader import cli
+
+    clip = tmp_path / "A001C002.mov"
+    clip.write_bytes(_CLIP)
+
+    for flag in ("--pause", "--resume", "--cancel"):
+        code = _control_cli(str(clip), flag)
+        assert code == cli.EXIT_REFUSED
+        assert clip.read_bytes() == _CLIP
+        assert "control file" in capsys.readouterr().err
+    assert not list(tmp_path.glob("*.writing"))
+
+
+def test_control_command_refuses_a_directory(tmp_path: Path):
+    from offloader import cli
+
+    assert _control_cli(str(tmp_path), "--cancel") == cli.EXIT_REFUSED
+    assert not list(tmp_path.iterdir())
+
+
+def test_control_command_refuses_a_missing_path_without_creating_it(
+    tmp_path: Path, capsys,
+):
+    from offloader import cli
+
+    path = tmp_path / "typo" / "job.control"
+
+    assert _control_cli(str(path), "--cancel") == cli.EXIT_ERROR
+    assert not path.exists()
+    assert not path.parent.exists()
+    assert "no control file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("before", [b"", b"run\n", b"pause\n"])
+def test_control_command_still_drives_a_real_control_file(
+    tmp_path: Path, before: bytes,
+):
+    path = tmp_path / "job.control"
+    path.write_bytes(before)
+
+    assert _control_cli(str(path), "--cancel") == 0
+
+    assert path.read_text(encoding="utf-8").strip() == "cancel"

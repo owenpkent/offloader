@@ -252,6 +252,12 @@ project uses [semantic versioning][semver].
   the height their styling actually needs; at fractional display scales
   (125%) the computed hint fell short and every field's text was sliced at
   the bottom.
+- **`offloader control` could replace a camera original.** It moved a staged
+  state word over whatever PATH named, so a mistyped path overwrote a clip
+  with `cancel`. It now applies the same rules as a job claiming the file: a
+  directory, a file over 64 bytes or one holding anything but a control word
+  is refused (exit 3), and a path no job created is refused (exit 2) rather
+  than created.
 
 ### Added
 

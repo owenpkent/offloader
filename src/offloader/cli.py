@@ -457,6 +457,16 @@ def _write_resolution_csv(report: timeline_mod.Report, path: Path) -> None:
 def cmd_control(args: argparse.Namespace) -> int:
     """Read or set a running job's control file."""
     control = engine.FileControl(args.path)
+    if args.state is not None:
+        # Refuse before anything is written: PATH is user input, and a
+        # mistyped one can name a camera original or a good copy. Only a file
+        # some job created, which still looks like a control file, is replaced.
+        if not args.path.exists():
+            print(f"no control file at {args.path}: nothing to {args.state} "
+                  "(an offload run with --control-file creates it)",
+                  file=sys.stderr)
+            return EXIT_ERROR
+        control.assert_overwritable()
     if args.state is None:
         if not args.path.exists():
             print(f"no control file at {args.path}", file=sys.stderr)
