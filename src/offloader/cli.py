@@ -209,7 +209,7 @@ def _timeline_options(parser: argparse.ArgumentParser) -> None:
                         action="store_false", default=True,
                         help="do not let a proxy already on disk stand in for "
                              "a camera original the timeline references")
-    parser.add_argument("--layout", choices=("mirror", "flat"), default="mirror",
+    parser.add_argument("--layout", choices=("mirror", "flat"), default=None,
                         help="'mirror' (default) recreates each file's full path "
                              "starting with its volume (E:\\Media\\a.mov "
                              "becomes E/Media/a.mov, \\\\server\\share\\a.mov "
@@ -243,7 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
                          choices=[m.value for m in VerificationMode],
                          help="verification depth (default: %(default)s)")
     offload.add_argument("--flat", action="store_true",
-                         help="do not recreate the source folder structure")
+                         help="do not recreate the source folder structure "
+                              "(with --timeline, the same as --layout flat)")
     offload.add_argument("--skip-existing", action="store_true",
                          help="skip files already present with a matching size")
     order = offload.add_mutually_exclusive_group()
@@ -513,9 +514,14 @@ def cmd_offload(args: argparse.Namespace) -> int:
     report: timeline_mod.Report | None = None
 
     if getattr(args, "timeline", None):
+        if args.flat and args.layout == "mirror":
+            print("--flat conflicts with --layout mirror; for a timeline, "
+                  "--flat means --layout flat", file=sys.stderr)
+            return EXIT_ERROR
+        flat = args.flat or args.layout == "flat"
         report = _resolve_timeline(args)
         _print_resolution(report, detail=True)
-        selection = timeline_mod.selection(report, flat=args.layout == "flat")
+        selection = timeline_mod.selection(report, flat=flat)
         if not selection:
             if report.incomplete:
                 print(f"\nnothing copyable, and {len(report.incomplete)} "

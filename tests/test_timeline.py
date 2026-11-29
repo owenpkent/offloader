@@ -768,3 +768,67 @@ def test_resolve_csv_survives_a_filename_with_a_lone_surrogate(tmp_path: Path):
     assert len(rows) == 2
     assert rows[1][0].startswith("clip") and rows[1][0].endswith(".mov")
     assert rows[1][1] == "missing"
+
+def _gap_cut(tmp_path: Path, library: Path) -> tuple[Path, Path]:
+    gap = _write(tmp_path / "elsewhere" / "deep" / "260822_001.wav", b"gap bytes")
+    (library / "audio" / "260822_001.wav").unlink()
+    cut = _timeline_file(tmp_path, "file://localhost/X/A001_C001.mp4", gap.as_uri())
+    return cut, gap
+
+
+@needs_otio
+def test_flat_flag_means_flat_layout_for_a_timeline(tmp_path: Path, library: Path):
+    cut, _gap = _gap_cut(tmp_path, library)
+    dest = tmp_path / "dest"
+
+    code = cli.main(["offload", "--timeline", str(cut), "--flat",
+                     "--search-root", str(library), "--dest", str(dest),
+                     "--report", "csv", "--no-probe", "--quiet"])
+
+    assert code == 0
+    assert (dest / "260822_001.wav").read_bytes() == b"gap bytes"
+
+
+@needs_otio
+def test_flat_flag_conflicting_with_an_explicit_mirror_layout_is_refused(
+        tmp_path: Path, library: Path, capsys):
+    cut, _gap = _gap_cut(tmp_path, library)
+    dest = tmp_path / "dest"
+
+    code = cli.main(["offload", "--timeline", str(cut), "--flat",
+                     "--layout", "mirror",
+                     "--search-root", str(library), "--dest", str(dest),
+                     "--no-probe", "--quiet"])
+
+    assert code == cli.EXIT_ERROR
+    assert "conflicts" in capsys.readouterr().err
+    assert not dest.exists()
+
+
+@needs_otio
+def test_default_timeline_layout_is_still_mirror(tmp_path: Path, library: Path):
+    cut, gap = _gap_cut(tmp_path, library)
+    dest = tmp_path / "dest"
+
+    code = cli.main(["offload", "--timeline", str(cut),
+                     "--search-root", str(library), "--dest", str(dest),
+                     "--report", "csv", "--no-probe", "--quiet"])
+
+    assert code == 0
+    assert (dest / timeline.mirror_relative(gap)).read_bytes() == b"gap bytes"
+
+
+@needs_otio
+def test_control_file_inside_a_search_root_is_refused_before_it_is_written(
+        tmp_path: Path, library: Path, capsys):
+    cut, _gap = _gap_cut(tmp_path, library)
+    control = library / "job.control"
+
+    code = cli.main(["offload", "--timeline", str(cut),
+                     "--search-root", str(library),
+                     "--dest", str(tmp_path / "dest"),
+                     "--control-file", str(control), "--no-probe", "--quiet"])
+
+    assert code == cli.EXIT_REFUSED
+    assert not control.exists()
+    assert "search root" in capsys.readouterr().err

@@ -285,6 +285,9 @@ project uses [semantic versioning][semver].
   paths through a bare CSV writer, so a name with a lone surrogate raised
   `UnicodeEncodeError` partway through the file. It now uses the same
   filtering as the job CSV report.
+- **`--flat` is no longer ignored with `--timeline`.** It now means
+  `--layout flat`, and combining it with an explicit `--layout mirror` is
+  refused (exit 2).
 
 ### Added
 
