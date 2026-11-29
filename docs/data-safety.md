@@ -346,7 +346,11 @@ any generation lists is judged by the latest generation that lists it:
   job A's retry copied a clip and job B later listed the same bytes under its
   own name, A's failure is still answered by A's retry, because the retry
   recorded the digest the path is checked against now. A record the latest
-  one disagrees with answers nothing.
+  one disagrees with answers nothing. The same goes for a folder marker: a
+  retry that listed the folder's files answers it only while every one of
+  those records still agrees with the latest record of its path, so content
+  that later replaced one of them puts the marker back. All of this holds
+  between a history and a classic manifest too.
 - Failures with no size or date are kept apart by job: two jobs cancelled at
   the same path are two failures, and each is answered only by its own job.
 - A path whose latest record has a hash is checked against it, missing,

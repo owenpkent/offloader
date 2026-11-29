@@ -74,6 +74,11 @@ class FileVerdict:
     #: the generation being verified does not list the file. `None` for an
     #: entry of the manifest itself.
     recorded_in: Path | None = None
+    #: Earlier generations of the same history that recorded the digest this
+    #: entry was checked against, where they differ from `recorded_in` in job
+    #: or source facts. A match on disk is evidence for each of them too, so
+    #: `supersede` can credit a retry whose record a later job's replaced.
+    agreed_by: tuple[_Witness, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -392,12 +397,15 @@ def verify_manifest(
     """
     manifest = Path(manifest)
     entries = list(_entries(manifest))
+    #: Path -> earlier generations that agree with its latest record.
+    witnesses: dict[str, list[_Witness]] = {}
     parsed = _ascmhl_root(manifest)
     if parsed is not None:
         # One view of the whole history, see `_earlier_generation_entries`.
         # Appended after the manifest's own entries, so the algorithm below
         # is still this generation's whenever it hashed anything.
-        entries += _earlier_generation_entries(manifest, entries)
+        earlier, witnesses = _earlier_generation_entries(manifest, entries)
+        entries += earlier
 
     # ASC MHL keeps its manifests in `ascmhl/` at the root of the managed data,
     # so the folder above is what the recorded paths are relative to.
@@ -485,7 +493,8 @@ def verify_manifest(
         path, algorithm_key, expected = entry.path, entry.algorithm, entry.digest
         as_recorded = dict(expected_size=entry.size,
                            expected_modified=entry.modified,
-                           recorded_in=entry.recorded_in)
+                           recorded_in=entry.recorded_in,
+                           agreed_by=tuple(witnesses.get(_entry_key(path), ())))
         if progress:
             progress(index, len(entries), path)
 
@@ -787,7 +796,9 @@ def _earlier_generations(manifest: Path) -> list[Path]:
     return earlier
 
 
-def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entry]:
+def _earlier_generation_entries(
+        manifest: Path, own: list[_Entry],
+) -> tuple[list[_Entry], dict[str, list[_Witness]]]:
     """What earlier generations of an ASC MHL history record and `manifest`
     does not, the latest record of each path.
 
@@ -824,7 +835,14 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
     record of the path, and A's failure is still answered by A's retry,
     because the retry recorded the digest the path is being checked against.
     A record the latest one disagrees with answers nothing: what it described
-    is no longer what is at the path.
+    is no longer what is at the path. That holds for a folder marker as well:
+    a retry that listed the folder's files answers the marker only while
+    every one of those records still agrees with the latest record of its
+    path. Once later content has replaced a file the retry listed, the retry
+    is no evidence about the folder any more, and the marker stands.
+
+    Returns the entries, and for each path the earlier records that agree
+    with its latest one (`FileVerdict.agreed_by`).
 
     Failures are told apart by job as well as by path. Two jobs cancelled at
     one path are two failures, each answered by its own rerun; folded into
@@ -847,8 +865,9 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
     #: digest and differ from it in job or source facts: who else recorded
     #: what is at the path now.
     repairs: dict[str, list[_Witness]] = {}
-    #: (job, folders it lists hashed files under, folders it lists unhashed
-    #: entries under), for the generations read so far.
+    #: (job, folders it lists files under whose hashes still stand, folders
+    #: it lists anything else under), for the generations read so far. A hash
+    #: stands while the latest record of its path agrees with it.
     listings: set[tuple[str, frozenset[str], frozenset[str]]] = set()
     #: Failures already reported, so one source failing in three generations
     #: is one line.
@@ -870,10 +889,10 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
     unhashed_in: set[str] = set()
     for entry in own:
         key = _entry_key(entry.path)
-        latest.setdefault(key, entry)
+        judged = latest.setdefault(key, entry)
         if own_job:
-            _add_folders(key, hashed_in if _hashed(entry) else unhashed_in,
-                         root_key)
+            _add_folders(key, hashed_in if _stands(entry, judged)
+                         else unhashed_in, root_key)
         if not _hashed(entry):
             failed.add(mark(key, entry, own_job))
     listed(own_job, hashed_in, unhashed_in)
@@ -892,10 +911,10 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
         hashed_in, unhashed_in = set(), set()
         for entry in _ascmhl_entries(generation, root):
             key = _entry_key(entry.path)
-            if job:
-                _add_folders(key, hashed_in if _hashed(entry) else unhashed_in,
-                             root_key)
             judged = latest.get(key)
+            if job:
+                _add_folders(key, hashed_in if _stands(entry, judged or entry)
+                             else unhashed_in, root_key)
             if _hashed(entry):
                 if judged is None:
                     entry = entry._replace(recorded_in=generation)
@@ -905,11 +924,14 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
                     # A hash a later generation replaced with the same one:
                     # the later record is what the path is checked against,
                     # and this one says who else vouched for those bytes.
-                    witness = _Witness(job, entry.size, entry.modified)
+                    # Newest first, so of two records alike in job and
+                    # source the later generation is the one kept.
+                    witness = _Witness(job, entry.size, entry.modified,
+                                       generation)
                     kept = repairs.setdefault(key, [])
-                    if (witness != _Witness(jobs[judged.recorded_in],
-                                            judged.size, judged.modified)
-                            and witness not in kept):
+                    known = [(jobs[judged.recorded_in], judged.size,
+                              judged.modified), *(w[:3] for w in kept)]
+                    if witness[:3] not in known:
                         kept.append(witness)
                 continue
 
@@ -920,7 +942,7 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
             elif _hashed(judged) and any(
                     _answers(witness, entry, job) for witness in (
                         _Witness(jobs[judged.recorded_in], judged.size,
-                                 judged.modified),
+                                 judged.modified, judged.recorded_in),
                         *repairs.get(key, ()))):
                 continue
             else:
@@ -933,16 +955,27 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> list[_Entr
         # Only now: a marker is answered by a later generation, never by the
         # one it is in.
         listed(job, hashed_in, unhashed_in)
-    return found
+    return found, {key: kept for key, kept in repairs.items() if kept}
 
 
 class _Witness(NamedTuple):
     """A hashed record of a path, as far as it can answer an earlier failure:
-    the job that wrote it and the source facts it recorded."""
+    the job that wrote it, the source facts it recorded, and the generation
+    it is in (None for the generation being verified)."""
 
     job: str | None
     size: int | None
     modified: _dt.datetime | None
+    recorded_in: Path | None = None
+
+
+def _stands(entry: _Entry, judged: _Entry) -> bool:
+    """Whether `entry`'s hash is still the record of what is at its path:
+    it has one, and the latest record of the path (`judged`, which may be
+    the entry itself) has the same one."""
+    if not _hashed(entry):
+        return False
+    return judged is entry or (_hashed(judged) and _same_digest(entry, judged))
 
 
 def _answers(witness: _Witness, failure: _Entry, job: str | None) -> bool:
@@ -1214,7 +1247,8 @@ def _folder_answered(folder_key: str, newer: VerifyReport,
     recorded by a manifest that `counts`, that is, one that names the
     marker's job and was written after it. An ASC MHL report lists files from
     every generation of its history, so that is asked of each entry's own
-    manifest, which is the one returned.
+    manifest and of the earlier generations that recorded the same digest
+    (`FileVerdict.agreed_by`); the one that counts is returned.
     """
     prefix = folder_key.rstrip(os.sep) + os.sep
     under = [v for v in newer.verdicts if _entry_key(v.path).startswith(prefix)]
@@ -1222,10 +1256,18 @@ def _folder_answered(folder_key: str, newer: VerifyReport,
                             for v in under):
         return None
     for verdict in under:
-        recorded_in = verdict.recorded_in or newer.manifest
-        if counts(recorded_in):
-            return recorded_in
+        for recorded_in in _recorders(verdict, newer):
+            if counts(recorded_in):
+                return recorded_in
     return None
+
+
+def _recorders(verdict: FileVerdict, report: VerifyReport) -> list[Path]:
+    """The manifests a matched verdict is evidence for: the one its record is
+    in, then the earlier generations that recorded the same digest."""
+    return [verdict.recorded_in or report.manifest,
+            *(w.recorded_in for w in verdict.agreed_by
+              if w.recorded_in is not None)]
 
 
 def supersede(reports: list[VerifyReport]) -> None:
@@ -1317,12 +1359,25 @@ def supersede(reports: list[VerifyReport]) -> None:
                 key = _entry_key(verdict.path)
                 answer = matched.get(key)
                 if answer is not None:
-                    answered_in = answer.recorded_in or newer.manifest
-                    if _same_source(verdict, answer):
-                        if _is_newer(answered_in, failed_in, when):
+                    # The record the file was checked against, then any
+                    # earlier generation that recorded the same digest: job
+                    # A's retry still answers A's failure after job B listed
+                    # the same bytes and became the latest record.
+                    candidates = [
+                        (answer.recorded_in or newer.manifest,
+                         answer.expected_size, answer.expected_modified),
+                        *((w.recorded_in, w.size, w.modified)
+                          for w in answer.agreed_by if w.recorded_in is not None)]
+                    for answered_in, size, modified in candidates:
+                        if _same_facts(verdict.expected_size,
+                                       verdict.expected_modified, size, modified):
+                            if _is_newer(answered_in, failed_in, when):
+                                verdict.superseded_by = answered_in
+                                break
+                        elif (_records_nothing(verdict)
+                              and same_job_later(answered_in)):
                             verdict.superseded_by = answered_in
-                    elif _records_nothing(verdict) and same_job_later(answered_in):
-                        verdict.superseded_by = answered_in
+                            break
                 elif _records_nothing(verdict):
                     verdict.superseded_by = _folder_answered(
                         key, newer, same_job_later)
