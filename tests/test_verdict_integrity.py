@@ -801,6 +801,22 @@ def test_verify_none_skipped_only_and_empty_runs_are_incomplete(tmp_path):
     assert cli.exit_code(empty) == cli.EXIT_INCOMPLETE
 
 
+def test_verify_none_with_some_files_skipped_is_incomplete(tmp_path):
+    """One newly copied file made the whole run read "Copied" and exit 0,
+    though the rest were skipped on size alone. The verified modes call the
+    same run Incomplete; `none` has to as well."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(3000)})
+    dest = tmp_path / "dst"
+    engine.run(card, _options(dest, verification=VerificationMode.NONE))
+
+    (card / "C002.mov").write_bytes(os.urandom(3000))
+    mixed = engine.run(card, _options(dest, verification=VerificationMode.NONE,
+                                      skip_existing=True))
+    assert sorted(f.status.name for f in mixed.files) == ["COPIED", "SKIPPED"]
+    assert mixed.copy_status == "Incomplete"
+    assert cli.exit_code(mixed) == cli.EXIT_INCOMPLETE
+
+
 # ------------------- P3: a rerun's files supersede an unlistable-folder marker
 
 

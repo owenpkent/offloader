@@ -517,10 +517,11 @@ class Job:
         if self.unresolved:
             return "Incomplete"
         if self.verification is VerificationMode.NONE:
-            # Nothing was checked, so "Copied" has to mean something was
-            # actually copied. No files, or every file skipped on size alone,
-            # is incomplete here exactly as it is in the verified modes.
-            if any(f.status is FileStatus.COPIED for f in self.files):
+            # Nothing was checked, so "Copied" has to mean every file was
+            # actually copied. No files, or any file skipped on size alone,
+            # is incomplete here exactly as it is in the verified modes: one
+            # copied file must not speak for nine that nobody read.
+            if self.files and all(f.status is FileStatus.COPIED for f in self.files):
                 return "Copied"
             return "Incomplete"
         if all(f.status is FileStatus.VERIFIED for f in self.files) and self.files:
