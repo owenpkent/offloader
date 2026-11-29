@@ -11,8 +11,9 @@ import platform
 import re
 import shutil
 import string
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 #: Directory names that only camera firmware creates. Kept deliberately narrow:
 #: broader guesses like "misc" or a vendor name match ordinary NAS folders and
@@ -132,50 +133,62 @@ def _usage(root: Path) -> tuple[int, int]:
         return 0, 0
 
 
-def _windows_volumes() -> list[Volume]:
+def _windows_roots() -> list[tuple[Path, str]]:
+    """Every drive letter and its type. Cheap, `GetDriveTypeW` reads a flag
+    the mount manager already holds, it does not touch the volume."""
     import ctypes
 
     kernel32 = ctypes.windll.kernel32
-    # Stop Windows popping "insert a disk" dialogs for empty card readers.
-    previous = kernel32.SetErrorMode(0x0001 | 0x0002)
-    found: list[Volume] = []
+    roots: list[tuple[Path, str]] = []
+    bitmask = kernel32.GetLogicalDrives()
+    for index, letter in enumerate(string.ascii_uppercase):
+        if not bitmask & (1 << index):
+            continue
+        root = f"{letter}:\\"
+        drive_type = _WINDOWS_DRIVE_TYPES.get(kernel32.GetDriveTypeW(root), "unknown")
+        if drive_type in ("no-root", "unknown"):
+            continue
+        roots.append((Path(root), drive_type))
+    return roots
+
+
+def _windows_probe(root: Path, drive_type: str) -> Volume | None:
+    """Label, filesystem, usage and card detection for one root, the part
+    that actually talks to the device, and for a network share is a synchronous
+    SMB round-trip. Runs on a pool thread; error mode is set per-thread so an
+    empty card reader cannot pop an "insert a disk" dialog."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    previous = ctypes.c_uint(0)
+    kernel32.SetThreadErrorMode(0x0001 | 0x0002, ctypes.byref(previous))
     try:
-        bitmask = kernel32.GetLogicalDrives()
-        for index, letter in enumerate(string.ascii_uppercase):
-            if not bitmask & (1 << index):
-                continue
-            root = f"{letter}:\\"
-            drive_type = _WINDOWS_DRIVE_TYPES.get(kernel32.GetDriveTypeW(root), "unknown")
-            if drive_type in ("no-root", "unknown"):
-                continue
+        label_buffer = ctypes.create_unicode_buffer(261)
+        fs_buffer = ctypes.create_unicode_buffer(261)
+        ok = kernel32.GetVolumeInformationW(
+            ctypes.c_wchar_p(str(root)), label_buffer, 261,
+            None, None, None, fs_buffer, 261,
+        )
+        if not ok and drive_type == "optical":
+            return None    # empty drive
 
-            label_buffer = ctypes.create_unicode_buffer(261)
-            fs_buffer = ctypes.create_unicode_buffer(261)
-            ok = kernel32.GetVolumeInformationW(
-                ctypes.c_wchar_p(root), label_buffer, 261,
-                None, None, None, fs_buffer, 261,
-            )
-            if not ok and drive_type == "optical":
-                continue    # empty drive
-
-            total, free = _usage(Path(root))
-            if total == 0 and drive_type != "removable":
-                continue
-            found.append(Volume(
-                root=Path(root),
-                label=label_buffer.value,
-                filesystem=fs_buffer.value,
-                total_bytes=total,
-                free_bytes=free,
-                drive_type=drive_type,
-                is_camera_card=detect_camera_card(Path(root), drive_type),
-            ))
+        total, free = _usage(root)
+        if total == 0 and drive_type != "removable":
+            return None
+        return Volume(
+            root=root,
+            label=label_buffer.value,
+            filesystem=fs_buffer.value,
+            total_bytes=total,
+            free_bytes=free,
+            drive_type=drive_type,
+            is_camera_card=detect_camera_card(root, drive_type),
+        )
     finally:
-        kernel32.SetErrorMode(previous)
-    return found
+        kernel32.SetThreadErrorMode(previous.value, None)
 
 
-def _posix_volumes() -> list[Volume]:
+def _posix_roots() -> list[tuple[Path, str]]:
     candidates: list[Path] = [Path("/")]
     for parent in (Path("/Volumes"), Path("/media"), Path("/mnt"),
                    Path("/run/media") / (Path.home().name)):
@@ -184,26 +197,29 @@ def _posix_volumes() -> list[Volume]:
         except OSError:
             continue
 
-    found: list[Volume] = []
+    roots: list[tuple[Path, str]] = []
     seen: set[Path] = set()
     for root in candidates:
         if root in seen:
             continue
         seen.add(root)
-        total, free = _usage(root)
-        if total == 0:
-            continue
-        drive_type = "fixed" if root == Path("/") else "removable"
-        found.append(Volume(
-            root=root,
-            label=root.name or str(root),
-            filesystem="",
-            total_bytes=total,
-            free_bytes=free,
-            drive_type=drive_type,
-            is_camera_card=detect_camera_card(root, drive_type),
-        ))
-    return found
+        roots.append((root, "fixed" if root == Path("/") else "removable"))
+    return roots
+
+
+def _posix_probe(root: Path, drive_type: str) -> Volume | None:
+    total, free = _usage(root)
+    if total == 0:
+        return None
+    return Volume(
+        root=root,
+        label=root.name or str(root),
+        filesystem="",
+        total_bytes=total,
+        free_bytes=free,
+        drive_type=drive_type,
+        is_camera_card=detect_camera_card(root, drive_type),
+    )
 
 
 #: Linux filesystems that are not storage: kernel interfaces, containers, snap
@@ -259,39 +275,44 @@ def _linux_device_is_removable(major_minor: str) -> bool:
     return False
 
 
-def _linux_volumes() -> list[Volume]:
-    """Volumes from the kernel's mount table.
-
-    Cards mount at /media/<user>/<LABEL> (or /run/media/<user>/<LABEL>), one
-    level below the directory the macOS-style scan in `_posix_volumes` looks
-    at, so listing children of /media finds the user's directory and never the
-    card. The mount table names the real mount points, and gives the
-    filesystem type as well.
-    """
+def _linux_table() -> list[tuple[str, str, str]]:
+    """(device numbers, mount point, filesystem) for each line of the
+    kernel's mount table. Raises OSError where there is no /proc."""
     with open(_MOUNTINFO, encoding="utf-8", errors="replace") as handle:
         lines = handle.read().splitlines()
 
-    found: list[Volume] = []
+    table: list[tuple[str, str, str]] = []
     for line in lines:
         head, separator, tail = line.partition(" - ")
         left, right = head.split(), tail.split()
         if not separator or len(left) < 5 or len(right) < 2:
             continue
-        major_minor, mount_point = left[2], _unescape_mountinfo(left[4])
-        fstype = right[0]
+        table.append((left[2], _unescape_mountinfo(left[4]), right[0]))
+    return table
 
+
+def _linux_mounts() -> list[tuple[Path, str, str]]:
+    """(mount point, drive type, filesystem) for each mount worth listing.
+
+    Cards mount at /media/<user>/<LABEL> (or /run/media/<user>/<LABEL>), one
+    level below the directory the macOS-style scan in `_posix_roots` looks
+    at, so listing children of /media finds the user's directory and never the
+    card. The mount table names the real mount points, and gives the
+    filesystem type as well.
+
+    Reads the table and /sys only: no volume is touched, so a share that has
+    gone away cannot hold this up. Whether a mount has any capacity is the
+    probe's question.
+    """
+    found: list[tuple[Path, str, str]] = []
+    for major_minor, mount_point, fstype in _linux_table():
         # The system root is always a candidate, even on overlayfs (containers,
-        # live systems): it is filtered only by the usage check below.
+        # live systems): it is filtered only by the usage check in the probe.
         if fstype in _LINUX_PSEUDO_FS and mount_point != "/":
             continue
         removable_path = _under(mount_point, _LINUX_MEDIA_PREFIXES)
         if mount_point != "/" and not removable_path and _under(
                 mount_point, _LINUX_SYSTEM_PREFIXES):
-            continue
-
-        root = Path(mount_point)
-        total, free = _usage(root)
-        if total == 0:
             continue
 
         if fstype in _LINUX_NETWORK_FS:
@@ -304,39 +325,85 @@ def _linux_volumes() -> list[Volume]:
             drive_type = "removable"
         else:
             drive_type = "fixed"
-
-        found.append(Volume(
-            root=root,
-            label=root.name or str(root),
-            filesystem=fstype,
-            total_bytes=total,
-            free_bytes=free,
-            drive_type=drive_type,
-            is_camera_card=detect_camera_card(root, drive_type),
-        ))
+        found.append((Path(mount_point), drive_type, fstype))
     return found
 
 
-def list_volumes() -> list[Volume]:
-    """Every mounted volume, cards first so they are easy to spot.
+def _linux_roots() -> list[tuple[Path, str]]:
+    return [(root, drive_type) for root, drive_type, _fstype in _linux_mounts()]
 
-    Deduplicated by resolved root: macOS reaches the boot volume through both
-    `/` and `/Volumes/Macintosh HD`, and listing it twice would be noise.
-    """
-    system = platform.system()
+
+def _linux_probe(root: Path, drive_type: str,
+                 filesystem: str | None = None) -> Volume | None:
+    """`_posix_probe`, with the filesystem the mount table names. Looked up
+    by mount point when the caller (the concurrent probe) has only the root."""
+    volume = _posix_probe(root, drive_type)
+    if volume is None:
+        return None
+    if filesystem is None:
+        try:
+            filesystem = next((fstype for _dev, mount_point, fstype in _linux_table()
+                               if Path(mount_point) == root), "")
+        except OSError:
+            filesystem = ""
+    volume.filesystem = filesystem
+    return volume
+
+
+def _linux_volumes() -> list[Volume]:
+    """Every Linux volume, probed one after another. `list_volumes` probes
+    the same roots concurrently, through `list_roots` and `probe_volume`."""
+    probed = (_linux_probe(root, drive_type, fstype)
+              for root, drive_type, fstype in _linux_mounts())
+    return [volume for volume in probed if volume is not None]
+
+
+def list_roots() -> list[tuple[Path, str]]:
+    """Every mount point and its drive type, without touching any volume."""
     try:
+        system = platform.system()
         if system == "Windows":
-            volumes = _windows_volumes()
-        elif system == "Linux":
+            return _windows_roots()
+        if system == "Linux":
             try:
-                volumes = _linux_volumes()
+                return _linux_roots()
             except OSError:      # no /proc (some containers): scan the usual parents
-                volumes = _posix_volumes()
-        else:
-            volumes = _posix_volumes()
+                return _posix_roots()
+        return _posix_roots()
     except Exception:
-        volumes = []
+        return []
 
+
+def probe_volume(root: Path, drive_type: str) -> Volume | None:
+    """Full details for one root, or None if it should not be listed."""
+    try:
+        system = platform.system()
+        if system == "Windows":
+            return _windows_probe(root, drive_type)
+        if system == "Linux":
+            return _linux_probe(root, drive_type)
+        return _posix_probe(root, drive_type)
+    except Exception:
+        return None
+
+
+def probe_many(roots: list[tuple[Path, str]]) -> list[Volume]:
+    """Probe roots concurrently, so a sleeping USB drive or a slow network
+    share costs its own probe rather than delaying every drive after it,
+    serial probing made the panel's refresh wait the *sum* of every
+    round-trip; this waits only the slowest."""
+    if not roots:
+        return []
+    with ThreadPoolExecutor(max_workers=min(len(roots), 12),
+                            thread_name_prefix="volscan") as pool:
+        results = pool.map(lambda pair: probe_volume(*pair), roots)
+    return [volume for volume in results if volume is not None]
+
+
+def order_volumes(volumes: list[Volume]) -> list[Volume]:
+    """Cards first so they are easy to spot; deduplicated by resolved root,
+    because macOS reaches the boot volume through both `/` and
+    `/Volumes/Macintosh HD`, and listing it twice would be noise."""
     seen: set[Path] = set()
     unique: list[Volume] = []
     for volume in sorted(volumes, key=lambda v: len(str(v.root))):
@@ -350,6 +417,55 @@ def list_volumes() -> list[Volume]:
         unique.append(volume)
 
     return sorted(unique, key=lambda v: (not v.is_camera_card, str(v.root)))
+
+
+def list_volumes() -> list[Volume]:
+    """Every mounted volume, cards first so they are easy to spot."""
+    return order_volumes(probe_many(list_roots()))
+
+
+def volume_label(path: Path) -> str | None:
+    """The label of the volume holding `path`, probing only that volume.
+
+    Exists for job naming: a card offloaded from its root has no folder name
+    to be named after, and the volume label, A003, is what the operator
+    calls the card. `find_volume` would answer too, but it probes every
+    mounted volume including network shares; this touches one.
+    """
+    if platform.system() != "Windows":
+        return None    # POSIX mounts carry their label as the directory name
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    # Per-thread error mode, as in `_windows_probe`: an empty card reader must
+    # not pop an "insert a disk" dialog from whichever thread asks.
+    previous = ctypes.c_uint(0)
+    kernel32.SetThreadErrorMode(0x0001 | 0x0002, ctypes.byref(previous))
+    try:
+        buffer = ctypes.create_unicode_buffer(261)
+        ok = kernel32.GetVolumeInformationW(
+            ctypes.c_wchar_p(Path(path).anchor or str(path)), buffer, 261,
+            None, None, None, None, 0,
+        )
+        return (buffer.value or None) if ok else None
+    finally:
+        kernel32.SetThreadErrorMode(previous.value, None)
+
+
+def default_source_name(source: Path) -> str | None:
+    """A cheap name for a source, safe to call on the UI thread.
+
+    A folder is named after itself. Only a drive root has no name, and only a
+    local one is worth a `volume_label` query. A UNC share root (`\\\\srv\\share`)
+    would make that query an SMB round-trip that freezes the window, so it is
+    named after the share instead."""
+    source = Path(source)
+    if source.name:
+        return source.name
+    anchor = str(PureWindowsPath(source).anchor)
+    if anchor.startswith("\\\\"):
+        return anchor.rstrip("\\").rsplit("\\", 1)[-1] or None
+    return volume_label(source)
 
 
 def find_volume(path: Path) -> Volume | None:

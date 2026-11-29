@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from offloader import cli
+from offloader.models import Destination
 
 
 def test_info_reports_the_environment(capsys):
@@ -55,6 +57,15 @@ def test_report_command_does_not_copy(source_tree: Path, tmp_path: Path):
     ]) == 0
     assert (out / "JobReport.pdf").is_file()
     assert not (tmp_path / "dest").exists()
+
+
+def test_report_command_fails_when_a_destination_file_is_missing(
+        source_tree: Path, tmp_path: Path):
+    assert cli.main([
+        "report", "--source", str(source_tree),
+        "--dest", str(tmp_path / "never-written"),
+        "--report-dir", str(tmp_path / "paperwork"), "--no-probe", "--quiet",
+    ]) == 1
 
 
 def test_unknown_report_format_is_rejected(source_tree: Path, tmp_path: Path):
@@ -243,3 +254,163 @@ def test_verify_fails_on_a_missing_file(source_tree: Path, tmp_path: Path, capsy
 def test_verify_reports_a_missing_manifest(tmp_path: Path, capsys):
     assert cli.main(["verify", str(tmp_path), "--quiet"]) == 2
     assert "no .mhl manifest" in capsys.readouterr().err
+
+
+def _parse_offload(*extra: str):
+    return cli.build_parser().parse_args(
+        ["offload", "--source", "s", "--dest", "d", *extra])
+
+
+def test_proxies_first_is_the_cli_default():
+    assert _parse_offload().proxies_first is True
+    assert _parse_offload("--proxies-first").proxies_first is True
+    assert _parse_offload("--originals-first").proxies_first is False
+
+
+def test_ordering_flags_are_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        _parse_offload("--proxies-first", "--originals-first")
+
+
+def test_ordering_flag_reaches_the_engine_options():
+    assert cli._options_from(_parse_offload(), [Path("d")]).proxies_first is True
+    opts = cli._options_from(_parse_offload("--originals-first"), [Path("d")])
+    assert opts.proxies_first is False
+
+
+def test_report_command_has_no_ordering_flag_and_still_builds_options():
+    """`report` copies nothing, so it never defines the flag."""
+    args = cli.build_parser().parse_args(["report", "--source", "s"])
+    assert not hasattr(args, "proxies_first")
+    assert cli._options_from(args, [Path("d")]).proxies_first is True
+
+
+def _counted_job(video: int, audio: int, profile=None):
+    """A Job carrying `video` picture files and `audio` sound files."""
+    import datetime as _dt
+
+    from offloader.models import AudioTrack, FileEntry, Job, MediaInfo, Profile
+
+    now = _dt.datetime(2026, 8, 22, 10, 0, 0)
+    job = Job(name="J", source_root=Path("src"), destination_roots=[Path("dst")],
+              started=now, finished=now, profile=profile or Profile.MEDIA)
+    for index in range(video):
+        job.files.append(FileEntry(
+            source=Path(f"clip{index}.mov"), source_root=Path("src"), size=1,
+            created=now.timestamp(), modified=now.timestamp(),
+            media=MediaInfo(width=1920, height=1080,
+                            audio_tracks=[AudioTrack()])))
+    for index in range(audio):
+        job.files.append(FileEntry(
+            source=Path(f"mix{index}.wav"), source_root=Path("src"), size=1,
+            created=now.timestamp(), modified=now.timestamp(),
+            media=MediaInfo(audio_tracks=[AudioTrack()])))
+    return job
+
+
+def test_summary_counts_video_on_a_picture_card(capsys):
+    cli._summarize(_counted_job(video=3, audio=0), [])
+    assert "(3 video)" in capsys.readouterr().out
+
+
+def test_summary_counts_audio_on_a_sound_card(capsys):
+    """A sound card reporting "0 video" is the one line that says nothing."""
+    cli._summarize(_counted_job(video=0, audio=5), [])
+    out = capsys.readouterr().out
+    assert "(5 audio)" in out
+    assert "video" not in out
+
+
+def test_summary_counts_both_on_a_mixed_card(capsys):
+    cli._summarize(_counted_job(video=2, audio=4), [])
+    assert "(2 video, 4 audio)" in capsys.readouterr().out
+
+
+def test_summary_omits_counts_for_a_data_transfer(capsys):
+    from offloader.models import Profile
+
+    cli._summarize(_counted_job(video=0, audio=3, profile=Profile.DATA), [])
+    out = capsys.readouterr().out
+    assert "audio" not in out and "video" not in out
+
+
+def test_a_clip_with_dialogue_is_not_counted_twice(capsys):
+    """The two counts must stay disjoint or they stop adding up."""
+    job = _counted_job(video=3, audio=0)
+    assert job.video_files == 3
+    assert job.audio_files == 0
+    cli._summarize(job, [])
+    assert "(3 video)" in capsys.readouterr().out
+
+
+
+def test_exit_code_of_a_cancelled_job_is_130_whatever_the_files_say():
+    import datetime as _dt
+
+    from offloader.models import FileEntry, FileStatus, Job
+
+    now = _dt.datetime(2026, 8, 22, 10, 0, 0)
+    for status in (None, FileStatus.VERIFIED, FileStatus.COPIED,
+                   FileStatus.SKIPPED, FileStatus.CANCELLED):
+        job = Job(name="J", source_root=Path("src"),
+                  destination_roots=[Path("dst")], started=now, finished=now,
+                  cancelled=True)
+        entry = FileEntry(source=Path("a.mov"), source_root=Path("src"),
+                          size=1, created=0.0, modified=0.0)
+        if status is not None:
+            entry.destinations.append(Destination(
+                root=Path("dst"), path=Path("dst/a.mov"), status=status))
+        job.files.append(entry)
+        assert cli.exit_code(job) == cli.EXIT_CANCELLED == 130, status
+
+
+def test_card_offload_cancelled_by_control_file_exits_130(
+        tmp_path: Path, monkeypatch, capsys):
+    """A plain card offload, not a timeline, cancelled through --control-file."""
+    from offloader import engine
+
+    source = tmp_path / "card"
+    source.mkdir()
+    for index in range(3):
+        (source / f"clip{index}.mov").write_bytes(b"\x5a" * 100_000)
+    claim = engine.FileControl.claim
+
+    def claim_then_cancel(self):
+        claim(self)
+        self.path.write_text("cancel\n", encoding="utf-8")
+
+    monkeypatch.setattr(engine.FileControl, "claim", claim_then_cancel)
+
+    code = cli.main(["offload", "--source", str(source),
+                     "--dest", str(tmp_path / "dest"),
+                     "--control-file", str(tmp_path / "job.control"),
+                     "--no-probe", "--report", "csv", "--quiet"])
+
+    out = capsys.readouterr().out
+    assert code == 130
+    assert ": Cancelled" in out
+    assert "3 file(s) not attempted" in out
+
+
+@pytest.mark.parametrize("missing, expect", [
+    ("extension", "no timeline adapter"),
+    ("otio", "OpenTimelineIO"),
+])
+def test_missing_timeline_support_exits_2_and_names_it(
+        tmp_path: Path, monkeypatch, capsys, missing, expect):
+    root = tmp_path / "drive"
+    root.mkdir()
+    name = "cut.premiereproj" if missing == "extension" else "cut.otio"
+    cut = tmp_path / name
+    cut.write_text("x", encoding="utf-8")
+    if missing == "otio":
+        monkeypatch.setitem(sys.modules, "opentimelineio", None)
+
+    code = cli.main(["offload", "--timeline", str(cut),
+                     "--search-root", str(root),
+                     "--dest", str(tmp_path / "dest"), "--quiet"])
+
+    assert code == cli.EXIT_ERROR == 2
+    err = capsys.readouterr().err
+    assert expect in err
+    assert not (tmp_path / "dest").exists()
