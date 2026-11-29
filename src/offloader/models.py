@@ -356,7 +356,8 @@ class Job:
     #: The job's own name, where `name` carries a `-2` the queue added to
     #: tell two entries for one card apart (`naming.build_with_identity`).
     #: None when the name was never disambiguated, which is every CLI job.
-    identity: str | None = None
+    #: Keyword-only, so the fields after it keep their positions.
+    identity: str | None = field(default=None, kw_only=True)
     #: For a selection (a timeline offload), each source's path beneath every
     #: destination root, as the selector laid it out. Empty for a scanned
     #: card, whose layout is derived from `source_root`. Needed to say where a

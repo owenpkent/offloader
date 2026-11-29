@@ -286,6 +286,11 @@ Supersession runs one way only:
   `{card}`, or `--name` reused) still clear each other's folder markers and
   never-reached entries; entries that record a size and date are protected
   by them.
+- Manifests written by an earlier version of the app recorded the queue's
+  name, suffix included. Such a manifest stored as `A001-2` is a different
+  job from `A001` here, so its folder markers and never-reached entries stay
+  unresolved after a retry on this version. That is the conservative
+  result: nothing in the old manifest says whether the `-2` was the queue's.
 - Only a hashed entry that matched can supersede. A later run that could not
   read the file lists it unhashed, and that entry fails on its own.
 - "Newer" is the manifest's own recorded time (MHL 1.1 `finishdate`, ASC MHL

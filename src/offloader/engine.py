@@ -563,7 +563,9 @@ class OffloadOptions:
     job_name: str | None = None
     #: The job's own name when `job_name` was made unique by the queue; see
     #: `Job.identity`. Leave unset when `job_name` is the name as given.
-    job_identity: str | None = None
+    #: Keyword-only, so the fields after it keep the positions they had: a
+    #: caller passing `thumbnail_dir` tenth must not find it has named a job.
+    job_identity: str | None = field(default=None, kw_only=True)
     thumbnail_dir: Path | None = None
     extra_probe: bool = True
     #: The workflow this offload is. `Profile.DATA` is a generic large-data
