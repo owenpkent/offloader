@@ -703,6 +703,8 @@ def test_manifest_is_identical_to_the_reference_implementations(tmp_path: Path):
     def normalise(text: str) -> str:
         text = re.sub(r"<hostname>[^<]*</hostname>", "<hostname>H</hostname>", text)
         text = re.sub(r'<tool version="[^"]*">[^<]*</tool>', "<tool>T</tool>", text)
+        # The job name this tool adds; the reference names no job.
+        text = re.sub(r"\s*<comment>Job: [^<]*</comment>", "", text)
         return re.sub(r'lastmodificationdate="[^"]*"',
                       'lastmodificationdate="M"', text).strip()
 

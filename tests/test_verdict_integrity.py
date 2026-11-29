@@ -1068,14 +1068,77 @@ def test_a_folder_marker_is_superseded_only_by_the_same_job(
     assert [v.path.name for v in report.superseded] == (["Alias"] if passes else [])
 
 
-def test_the_job_name_comes_from_a_classic_manifest_and_never_from_ascmhl(
-        tmp_path):
+def _set_comment(manifest: Path, text: str | None) -> None:
+    """Rewrite an ASC MHL generation's `creatorinfo/comment`; None removes it,
+    which is what a generation written before the job name was recorded, or
+    by another tool, looks like."""
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(manifest)
+    creator = tree.getroot().find(f"{namespace}creatorinfo")
+    comment = creator.find(f"{namespace}comment")
+    if text is None:
+        creator.remove(comment)
+    else:
+        comment.text = text
+    tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+
+def test_the_job_name_comes_from_either_kind_of_manifest(tmp_path):
     card = _card(tmp_path, {"C001.mov": os.urandom(2000)})
     dest = tmp_path / "dst"
     job = engine.run(card, _options(dest, algorithm="xxh64"))
     classic = write_mhl(job, dest / "A001_Reports" / "JobReport.mhl")
     history = ascmhl.write_manifest(job, dest)
     assert verify.verify_manifest(classic).job_name == "A001"
+    assert verify.verify_manifest(history).job_name == "A001"
+
+    # The schema's CreatorInfoType is a sequence, so the order is part of it:
+    # creationdate, hostname, tool, author*, location?, comment?.
+    creator = ET.parse(history).getroot().find(
+        f"{{{ascmhl.NAMESPACE}}}creatorinfo")
+    assert [child.tag.split("}")[1] for child in creator] == [
+        "creationdate", "hostname", "tool", "comment"]
+    assert creator[-1].text == "Job: A001"
+
+
+def test_another_tools_comment_is_never_read_as_a_job_name(tmp_path):
+    """`comment` is free text. An operator of some other exporter typing
+    `Job: A001` into it has not named a job in this tool's sense, and
+    reading it as one would change how that tool's histories verify."""
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    history = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest)
+    assert verify.verify_manifest(history).job_name == "A001"
+
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(history)
+    tool = tree.getroot().find(f"{namespace}creatorinfo/{namespace}tool")
+    tool.text = "Some Other Exporter"
+    tree.write(history, encoding="utf-8", xml_declaration=True)
+    assert ET.parse(history).getroot().findtext(
+        f"{namespace}creatorinfo/{namespace}comment") == "Job: A001"
+    assert verify.verify_manifest(history).job_name is None
+
+
+def test_a_generation_records_the_jobs_own_name_not_the_queues(tmp_path):
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    job = engine.run(card, _options(dest, algorithm="xxh64",
+                                    job_name="A001-2", job_identity="A001"))
+    assert job.name == "A001-2"
+    assert verify.verify_manifest(ascmhl.write_manifest(job, dest)).job_name == "A001"
+
+
+@pytest.mark.parametrize("comment", [
+    None, "", "shot on the B camera", "job: A001", "Job:", "Job:   ",
+    "see Job: A001"])
+def test_a_comment_that_is_not_this_tools_names_no_job(tmp_path, comment):
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    history = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest)
+    _set_comment(history, comment)
     assert verify.verify_manifest(history).job_name is None
 
 
@@ -1235,12 +1298,12 @@ def test_a_different_cards_clip_does_not_answer_an_earlier_generations_failure(
     capsys.readouterr()
 
 
-def test_a_history_cannot_tie_a_rerun_to_a_file_a_cancelled_job_never_reached(
-        tmp_path):
-    """A never-reached entry records no size or date, and a history records
-    no job name, so nothing ties the rerun's file to it: it keeps failing.
-    A classic manifest names its job and is answered; see
-    `test_cancel_then_rerun_leaves_the_folder_verified`."""
+# ------------- the job name a generation records ties a rerun to its job
+
+
+def _cancelled_before_c002(tmp_path: Path):
+    """A job cancelled before its second file, as it stands afterwards: no
+    destination record for C002 and the file itself absent."""
     card = _card(tmp_path, {"C001.mov": os.urandom(2000),
                             "C002.mov": os.urandom(2000)})
     dest = tmp_path / "dst"
@@ -1248,14 +1311,487 @@ def test_a_history_cannot_tie_a_rerun_to_a_file_a_cancelled_job_never_reached(
     cancelled.not_attempted = [card / "C002.mov"]
     cancelled.files = [f for f in cancelled.files if f.source.name == "C001.mov"]
     (dest / "C002.mov").unlink()
+    return card, dest, cancelled
+
+
+def _skipping_alias(monkeypatch) -> None:
+    real = engine._is_directory_link
+    monkeypatch.setattr(engine, "_is_directory_link",
+                        lambda path: Path(path).name == "Alias" or real(path))
+
+
+def test_cancel_then_rerun_leaves_an_ascmhl_history_verified(tmp_path, capsys):
+    """A never-reached entry records no size or date. A generation recorded
+    no job name either, so nothing tied the rerun's file to it and the
+    history failed `verify` for good after an ordinary cancel and rerun."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
     first = ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    assert [(v.path.name, v.result) for v in
+            verify.verify_manifest(first).failures] == [
+        ("C002.mov", verify.EntryResult.NO_CHECKSUM)]
+
     ascmhl.write_manifest(engine.run(card, _options(dest, algorithm="xxh64")),
                           dest, when=_at(11))
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed, report.summary()
+    assert sorted(v.path.name for v in report.verdicts) == ["C001.mov", "C002.mov"]
+    assert cli.main(["verify", str(dest), "--quiet"]) == 0
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("change", [
+    "another job", "the cancelled run names no job", "the rerun names no job"])
+def test_a_never_reached_file_in_a_history_is_answered_only_by_its_own_job(
+        tmp_path, change):
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    rerun = engine.run(card, _options(
+        dest, algorithm="xxh64",
+        job_name="B001" if change == "another job" else None))
+    second = ascmhl.write_manifest(rerun, dest, when=_at(11))
+    if change == "the cancelled run names no job":
+        _set_comment(first, None)
+    if change == "the rerun names no job":
+        _set_comment(second, None)
 
     report = verify.verify_manifest(_only_history(dest))
     assert [(v.path.name, v.result, v.recorded_in.name)
             for v in report.failures] == [
         ("C002.mov", verify.EntryResult.NO_CHECKSUM, first.name)]
+
+
+@pytest.mark.parametrize("rerun_name, rerun_identity, passes", [
+    (None, None, True),
+    ("A001-2", "A001", True),    # the queue's name for a retry of A001
+    ("A001-2", None, False),     # a job really called that is another job
+    ("B001", None, False),
+])
+def test_a_folder_marker_in_a_history_is_answered_by_a_rerun_of_its_job(
+        tmp_path, monkeypatch, rerun_name, rerun_identity, passes):
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = ascmhl.write_manifest(skipped, dest, when=_at(10))
+    assert [v.path.name for v in verify.verify_manifest(first).failures] == [
+        "Alias"]
+
+    rerun = engine.run(card, _options(dest, algorithm="xxh64",
+                                      job_name=rerun_name,
+                                      job_identity=rerun_identity))
+    ascmhl.write_manifest(rerun, dest, when=_at(11))
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed is passes, report.summary()
+    assert [v.path.name for v in report.failures] == ([] if passes else ["Alias"])
+
+
+def test_a_folder_marker_in_a_history_stays_while_the_rerun_lists_a_failure(
+        tmp_path, monkeypatch):
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    ascmhl.write_manifest(skipped, dest, when=_at(10))
+    (card / "Alias" / "C003.mov").write_bytes(os.urandom(1500))
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C003.mov")
+        rerun = engine.run(card, _options(dest, algorithm="xxh64"))
+    ascmhl.write_manifest(rerun, dest, when=_at(11))
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert sorted(v.path.name for v in report.failures) == ["Alias", "C003.mov"]
+
+
+def _cancel_before_c002(job, card: Path, dest: Path):
+    """Make a finished job look as it would had it been cancelled before
+    C002: no destination record for the file, and the file itself absent."""
+    job.not_attempted = [card / "C002.mov"]
+    job.files = [f for f in job.files if f.source.name == "C001.mov"]
+    (dest / "C002.mov").unlink()
+    return job
+
+
+def test_a_retry_still_answers_after_another_job_lists_the_same_bytes(tmp_path):
+    """Job A is cancelled, A's retry copies the clip, and the history
+    passes. Job B then lists the same files with the same checksums. B's is
+    now the latest record of the path, and comparing A's failure with the
+    latest record alone brought the repaired `no hash` back."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    ascmhl.write_manifest(engine.run(card, _options(dest, algorithm="xxh64")),
+                          dest, when=_at(11))
+    assert verify.verify_manifest(_only_history(dest)).passed
+
+    ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64", job_name="B001")),
+        dest, when=_at(12))
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed, report.summary()
+    assert sorted(v.path.name for v in report.verdicts) == ["C001.mov", "C002.mov"]
+
+
+def test_a_retry_another_job_then_overwrote_no_longer_answers(tmp_path):
+    """The other side of it: when job B's file at the path is a different
+    one, A's retry described bytes that are no longer there."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    ascmhl.write_manifest(engine.run(card, _options(dest, algorithm="xxh64")),
+                          dest, when=_at(11))
+    other = _card(tmp_path, {"C002.mov": os.urandom(2500)}, name="B001")
+    replaced = engine.run(other, _options(dest, algorithm="xxh64",
+                                          replace_existing=True))
+    assert replaced.final_status == "Verified"
+    ascmhl.write_manifest(replaced, dest, when=_at(12))
+
+    # The writer labels a hash that differs from the previous generation's
+    # `failed`, so the newest record of the path fails on its own account;
+    # and job A's never-reached entry is still there beside it, unanswered.
+    report = verify.verify_manifest(_only_history(dest))
+    assert sorted((v.path.name, v.result,
+                   v.recorded_in.name if v.recorded_in else "")
+                  for v in report.failures) == [
+        ("C002.mov", verify.EntryResult.NO_CHECKSUM, ""),
+        ("C002.mov", verify.EntryResult.NO_CHECKSUM, first.name)]
+
+
+def test_two_jobs_cancelled_at_one_path_are_two_failures(tmp_path):
+    """Jobs A and B are each cancelled before the same path. Reported as one
+    line, repairing B cleared the only record there was, and A's clip passed
+    without ever having been copied."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    second = ascmhl.write_manifest(
+        _cancel_before_c002(
+            engine.run(card, _options(dest, algorithm="xxh64", job_name="B001")),
+            card, dest),
+        dest, when=_at(11))
+
+    report = verify.verify_manifest(second)
+    assert sorted((v.path.name, v.recorded_in.name if v.recorded_in else "")
+                  for v in report.failures) == [
+        ("C002.mov", ""), ("C002.mov", first.name)]
+
+    # B's retry, as a classic manifest, answers B's entry and not A's.
+    repair = _stamp(
+        write_mhl(engine.run(card, _options(dest, algorithm="xxh64",
+                                            job_name="B001")),
+                  dest / "B001_Reports" / "JobReport.mhl"), _at(12))
+    history = _report_for(verify.verify_tree(dest), second)
+    assert [(v.recorded_in, v.superseded_by) for v in history.superseded] == [
+        (None, repair)]
+    assert [(v.path.name, v.recorded_in.name) for v in history.failures] == [
+        ("C002.mov", first.name)]
+
+    # And B's retry as a third generation leaves A's failure standing too.
+    third = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64", job_name="B001")),
+        dest, when=_at(13))
+    assert [(v.path.name, v.recorded_in.name)
+            for v in verify.verify_manifest(third).failures] == [
+        ("C002.mov", first.name)]
+
+
+def test_reading_a_history_keeps_no_generations_whole_list(tmp_path, monkeypatch):
+    """Twelve generations listing the same files answer nothing between
+    them, so nothing of the earlier ones is worth keeping: reading them must
+    not hold on to every record of every generation."""
+    card = _card(tmp_path, {f"Clips/C{n:03d}.mov": os.urandom(64)
+                            for n in range(40)})
+    dest = tmp_path / "dst"
+    for hour in range(12):
+        ascmhl.write_manifest(
+            engine.run(card, _options(dest, algorithm="xxh64")), dest,
+            when=_at(hour))
+
+    import gc
+
+    class Tracked(verify._Entry):
+        """An entry that can be told apart from any other tuple."""
+
+    #: How many entries were still alive as each generation began to be read.
+    alive: list[int] = []
+    real = verify._ascmhl_entries
+
+    def tracking(manifest, root):
+        gc.collect()
+        alive.append(sum(isinstance(o, Tracked) for o in gc.get_objects()))
+        for entry in real(manifest, root):
+            yield Tracked(*entry)
+
+    monkeypatch.setattr(verify, "_ascmhl_entries", tracking)
+    newest = _only_history(dest)
+    own = list(verify._entries(newest))
+    history = verify._earlier_generation_entries(newest, own)
+    assert (history.entries, history.witnesses) == ([], {})
+    # Twelve generations of one job listing the same folders: one pair of
+    # folder sets, shared.
+    assert len(history.listings) == 12
+    assert len({id(pair[0]) for pair in history.listings.values()}) == 1
+    # The newest generation's own list is the caller's. Nothing of the
+    # generations already read is still held when the next one is opened.
+    assert len(alive) == 12
+    # (One more for the last entry read, still in the reader's hand.)
+    assert max(alive) <= len(own) + 1
+
+
+def test_a_folder_marker_stands_once_the_retrys_file_has_been_replaced(
+        tmp_path, monkeypatch):
+    """Generation 1 could only mark `Alias`. Job A's retry lists the file in
+    it, which answers the marker. Later content then replaces that file under
+    a hash of its own, and the retry's record of it is gone from the view:
+    the retry was still credited with the folder, on a checksum nothing
+    checks any more."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = ascmhl.write_manifest(skipped, dest, when=_at(10))
+    ascmhl.write_manifest(engine.run(card, _options(dest, algorithm="xxh64")),
+                          dest, when=_at(11))
+    assert verify.verify_manifest(_only_history(dest)).passed
+
+    other = _card(tmp_path, {"Alias/C002.mov": os.urandom(2600)}, name="B001")
+    third = ascmhl.write_manifest(
+        engine.run(other, _options(dest, algorithm="xxh64",
+                                   replace_existing=True)),
+        dest, when=_at(12))
+    # This tool's writer labels a hash that differs from the last generation's
+    # `failed`. Another tool's generation, or a file deliberately replaced,
+    # records it as a hash in good standing, which is the case that matters.
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(third)
+    (replaced,) = [node for node in tree.getroot().iter(f"{namespace}xxh64")
+                   if node.get("action") == "failed"]
+    replaced.set("action", "original")
+    tree.write(third, encoding="utf-8", xml_declaration=True)
+
+    report = verify.verify_manifest(third)
+    assert [(v.path.name, v.result) for v in report.verdicts
+            if v.path.name == "C002.mov"] == [("C002.mov", verify.EntryResult.OK)]
+    assert [(v.path.name, v.recorded_in.name) for v in report.failures] == [
+        ("Alias", first.name)]
+
+
+def test_a_history_retry_still_answers_a_classic_failure_after_another_job(
+        tmp_path):
+    """Across the formats: a cancelled classic job A, A's retry as generation
+    1, then job B listing the same bytes as generation 2. `supersede` saw
+    only B as the recorder of the clip, and the classic manifest's `no hash`
+    came back."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = _stamp(write_mhl(cancelled, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(10))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    before = verify.verify_tree(dest)
+    assert all(r.passed for r in before), [r.summary() for r in before]
+
+    ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64", job_name="B001")),
+        dest, when=_at(12))
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    (verdict,) = _report_for(reports, first).superseded
+    assert (verdict.path.name, verdict.superseded_by.name) == (
+        "C002.mov", retry.name)
+
+
+def test_a_history_retry_still_answers_a_classic_folder_marker_after_another_job(
+        tmp_path, monkeypatch):
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = _stamp(write_mhl(skipped, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(10))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64", job_name="B001")),
+        dest, when=_at(12))
+
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    (verdict,) = _report_for(reports, first).superseded
+    assert (verdict.path.name, verdict.superseded_by.name) == ("Alias", retry.name)
+
+
+def test_differently_named_jobs_leave_one_witness_each_per_path(tmp_path):
+    """What a report keeps of a healthy history: for each path, one earlier
+    record per distinct job and source, and no more however often a job
+    recurs. Twelve jobs listing forty files is eleven witnesses a path."""
+    card = _card(tmp_path, {f"Clips/C{n:03d}.mov": os.urandom(64)
+                            for n in range(40)})
+    dest = tmp_path / "dst"
+    for hour in range(12):
+        for _again in range(2):      # each job twice: no extra witness
+            ascmhl.write_manifest(
+                engine.run(card, _options(dest, algorithm="xxh64",
+                                          job_name=f"Job{hour:02d}")),
+                dest, when=_at(hour))
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed, report.summary()
+    assert len(report.verdicts) == 40
+    assert {len(v.agreed_by) for v in report.verdicts} == {11}
+    assert {len({w.job for w in v.agreed_by}) for v in report.verdicts} == {11}
+
+
+def test_a_retry_dated_before_a_later_generation_still_answers(tmp_path):
+    """A classic cancellation at 12:00, an ASC MHL retry at 13:00, then the
+    same job listing the same files in a generation dated 11:00, as happens
+    when two hosts' clocks disagree. The 11:00 generation is the latest by
+    number and cannot answer a 12:00 failure; keeping only it lost the 13:00
+    record that can."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = _stamp(write_mhl(cancelled, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(12))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(13))
+    assert all(r.passed for r in verify.verify_tree(dest))
+
+    ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    (verdict,) = _report_for(reports, first).superseded
+    assert (verdict.path.name, verdict.superseded_by.name) == (
+        "C002.mov", retry.name)
+
+
+def test_a_classic_folder_marker_stands_once_one_of_the_retrys_files_is_replaced(
+        tmp_path, monkeypatch):
+    """A classic manifest could only mark `Alias`, and an ASC MHL retry of
+    the job lists the two clips in it. Later content replaces one of them.
+    The other still matches the retry, and that one match credited the retry
+    with the whole folder."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000),
+                            "Alias/C003.mov": os.urandom(2100)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = _stamp(write_mhl(skipped, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(10))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    before = verify.verify_tree(dest)
+    assert all(r.passed for r in before), [r.summary() for r in before]
+    assert [v.superseded_by.name for v in _report_for(before, first).superseded] == [
+        retry.name]
+
+    other = _card(tmp_path, {"Alias/C003.mov": os.urandom(2600)}, name="B001")
+    third = ascmhl.write_manifest(
+        engine.run(other, _options(dest, algorithm="xxh64",
+                                   replace_existing=True)),
+        dest, when=_at(12))
+    # As another tool would record a replaced file: a hash in good standing.
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(third)
+    (replaced,) = [node for node in tree.getroot().iter(f"{namespace}xxh64")
+                   if node.get("action") == "failed"]
+    replaced.set("action", "original")
+    tree.write(third, encoding="utf-8", xml_declaration=True)
+
+    reports = verify.verify_tree(dest)
+    history = _report_for(reports, third)
+    # Every file matches. (The edit above leaves that generation's directory
+    # hashes stale, which is beside the point here.)
+    assert not history.failures, history.summary()
+    classic = _report_for(reports, first)
+    assert [v.path.name for v in classic.failures] == ["Alias"]
+    assert not classic.superseded
+
+
+def test_another_jobs_repaired_clip_does_not_reopen_a_folder_marker(
+        tmp_path, monkeypatch, capsys):
+    """Job A's classic manifest could only mark `Alias`, and A's ASC MHL
+    retry cleared it. Job B then failed to read a clip of its own in that
+    folder, and repaired it in a classic run. Every clip matches and every
+    failure has its answer, but B's old unhashed entry is still a line in
+    the history's report, and the folder check read it as the folder not
+    being accounted for: A's marker came back and `verify` exited 1."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    marker = _stamp(write_mhl(skipped, dest / "A001_Reports" / "JobReport.mhl"),
+                    _at(10))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    before = verify.verify_tree(dest)
+    assert all(r.passed for r in before), [r.summary() for r in before]
+
+    other = _card(tmp_path, {"Alias/C003.mov": os.urandom(2500)}, name="B001")
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C003.mov")
+        failed = engine.run(other, _options(dest, algorithm="xxh64"))
+    newest = ascmhl.write_manifest(failed, dest, when=_at(12))
+    # Not repaired yet: B's clip fails, and A's folder is not accounted for.
+    during = verify.verify_tree(dest)
+    assert [v.path.name for v in _report_for(during, newest).failures] == ["C003.mov"]
+    assert [v.path.name for v in _report_for(during, marker).failures] == ["Alias"]
+
+    repair = _stamp(
+        write_mhl(engine.run(other, _options(dest, algorithm="xxh64")),
+                  dest / "B001_Reports" / "JobReport.mhl"), _at(13))
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    assert [(v.path.name, v.superseded_by) for v in
+            _report_for(reports, newest).superseded] == [("C003.mov", repair)]
+    assert [(v.path.name, v.superseded_by.name) for v in
+            _report_for(reports, marker).superseded] == [("Alias", retry.name)]
+    assert cli.main(["verify", str(dest), "--quiet"]) == 0
+    capsys.readouterr()
+
+
+def test_a_classic_rerun_answers_a_never_reached_file_in_a_history(tmp_path):
+    """Across the two formats, through `supersede`: the job name is read from
+    the manifest that recorded each entry, whichever kind it is."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = ascmhl.write_manifest(cancelled, dest, when=_at(10))
+    repair = _stamp(
+        write_mhl(engine.run(card, _options(dest, algorithm="xxh64")),
+                  dest / "A001_Reports" / "JobReport.mhl"), _at(11))
+
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    assert first == _only_history_of(dest)
+    (verdict,) = _report_for(reports, first).superseded
+    assert (verdict.path.name, verdict.superseded_by) == ("C002.mov", repair)
+
+
+def test_a_history_rerun_answers_a_never_reached_file_in_a_classic_manifest(
+        tmp_path):
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = _stamp(write_mhl(cancelled, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(10))
+    second = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    (verdict,) = _report_for(reports, first).superseded
+    assert (verdict.path.name, verdict.superseded_by.name) == (
+        "C002.mov", second.name)
+
+
+def _only_history_of(dest: Path) -> Path:
+    """The newest ASC MHL generation under `dest`, classic manifests aside."""
+    (manifest,) = [m for m in verify.find_manifests(dest)
+                   if m.parent.name == "ascmhl"]
+    return manifest
 
 
 # ---------- P1: "later" is judged by the manifest that recorded each entry

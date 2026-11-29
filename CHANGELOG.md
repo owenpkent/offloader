@@ -34,13 +34,19 @@ project uses [semantic versioning][semver].
   superseded only when both entries record the same source size and
   modification date. A folder marker, or a file a cancelled job never
   reached, records neither and is superseded only by a manifest naming the
-  same job; ASC MHL records no job name, so its markers and never-reached
-  entries are never superseded. Only an entry with no size or date counts as
+  same job. Only an entry with no size or date counts as
   a folder marker. Which entry is later is judged by the manifest that
   recorded it, not by the newest generation of the history it was read from.
   A classic manifest now records the job's own name, without the `-2` the
   app's queue adds to a second entry for the same card, and names are
   compared whole.
+- **A cancel and rerun left an ASC MHL history failing `verify`.** A file a
+  cancelled job never reached, or a folder that could not be listed, records
+  no size or date, and a generation recorded no job name to tie the rerun to
+  it. Each generation now names its job as `Job: <name>` in
+  `creatorinfo/comment`, and `verify` uses it inside a history and between a
+  history and a classic manifest. A generation written before this names no
+  job, so its entries of that kind still fail.
 - **An ASC MHL history hid what its earlier generations recorded.** `verify`
   checked only the newest generation, so a clip an earlier card's run had
   recorded as failed passed once a second card wrote a generation of its own,

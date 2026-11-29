@@ -48,6 +48,17 @@ comparison with the previous generation is per algorithm: hex digests
 case-insensitively, C4 exactly, so another tool's uppercase hex is not
 recorded as `failed`.
 
+Each generation names the job that wrote it, as `Job: <name>` in
+`creatorinfo/comment`. The schema has no field for a job, and `comment` is its
+free-text one. `verify` reads the name back to tie a rerun to an entry that
+records no size or date (a file a cancel never reached, a folder that could not
+be listed), so cancelling a job and running it again leaves the history
+passing. The name is the job's own: a retry the app's queue shows as `A001-2`
+still records `Job: A001`. The convention is only read from a generation whose
+`creatorinfo/tool` is Offloader, since `comment` is free text and another
+exporter's operator may have typed the same words; and a comment that does not
+start with `Job: ` is never read as a name.
+
 ## Directory hashes
 
 Each directory gets a `content` and a `structure` hash, and the root gets both
@@ -120,7 +131,8 @@ path any generation lists is judged by the latest generation that lists it: a
 `failed` or unhashed latest record fails, a hashed one is checked, and each
 file is hashed once however many generations list it. An earlier failure is
 dropped only for a later hashed record of the same source file (same size and
-modification date); otherwise it is still reported. Directory hashes are the
+modification date) or, when it records neither, for a later generation of the
+same job; otherwise it is still reported. Directory hashes are the
 newest generation's, over the files it lists. The rules and limits are in
 [data-safety.md](data-safety.md#an-asc-mhl-history-is-verified-as-one).
 
@@ -149,7 +161,7 @@ one reproduces exactly:
 
 And the end-to-end check: rebuilding that scenario and diffing the manifest
 against the one the reference project shipped produces **no differences** beyond
-hostname, tool name and file modification times. That test is in
+hostname, tool name, the job comment and file modification times. That test is in
 `tests/test_ascmhl.py` and skips cleanly when the reference tree is not present.
 
 Getting there took two corrections worth recording:
