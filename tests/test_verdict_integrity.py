@@ -1696,6 +1696,50 @@ def test_a_classic_folder_marker_stands_once_one_of_the_retrys_files_is_replaced
     assert not classic.superseded
 
 
+def test_another_jobs_repaired_clip_does_not_reopen_a_folder_marker(
+        tmp_path, monkeypatch, capsys):
+    """Job A's classic manifest could only mark `Alias`, and A's ASC MHL
+    retry cleared it. Job B then failed to read a clip of its own in that
+    folder, and repaired it in a classic run. Every clip matches and every
+    failure has its answer, but B's old unhashed entry is still a line in
+    the history's report, and the folder check read it as the folder not
+    being accounted for: A's marker came back and `verify` exited 1."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    marker = _stamp(write_mhl(skipped, dest / "A001_Reports" / "JobReport.mhl"),
+                    _at(10))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    before = verify.verify_tree(dest)
+    assert all(r.passed for r in before), [r.summary() for r in before]
+
+    other = _card(tmp_path, {"Alias/C003.mov": os.urandom(2500)}, name="B001")
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C003.mov")
+        failed = engine.run(other, _options(dest, algorithm="xxh64"))
+    newest = ascmhl.write_manifest(failed, dest, when=_at(12))
+    # Not repaired yet: B's clip fails, and A's folder is not accounted for.
+    during = verify.verify_tree(dest)
+    assert [v.path.name for v in _report_for(during, newest).failures] == ["C003.mov"]
+    assert [v.path.name for v in _report_for(during, marker).failures] == ["Alias"]
+
+    repair = _stamp(
+        write_mhl(engine.run(other, _options(dest, algorithm="xxh64")),
+                  dest / "B001_Reports" / "JobReport.mhl"), _at(13))
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    assert [(v.path.name, v.superseded_by) for v in
+            _report_for(reports, newest).superseded] == [("C003.mov", repair)]
+    assert [(v.path.name, v.superseded_by.name) for v in
+            _report_for(reports, marker).superseded] == [("Alias", retry.name)]
+    assert cli.main(["verify", str(dest), "--quiet"]) == 0
+    capsys.readouterr()
+
+
 def test_a_classic_rerun_answers_a_never_reached_file_in_a_history(tmp_path):
     """Across the two formats, through `supersede`: the job name is read from
     the manifest that recorded each entry, whichever kind it is."""

@@ -1311,10 +1311,19 @@ def _folder_answered(folder_key: str, newer: VerifyReport,
                      counts: Callable[[Path], bool]) -> Path | None:
     """The manifest that answers a folder marker from `newer`, or None.
 
-    Everything `newer` lists under the folder must have matched: an unhashed,
-    missing, mismatched or unreadable entry there means the folder is still
-    not accounted for. And a manifest that `counts`, that is, one that names
-    the marker's job and was written after it, must be what accounts for it.
+    Everything `newer` lists under the folder must be accounted for: matched
+    now, or an unhashed entry that has itself been superseded. A missing,
+    mismatched or unreadable entry there, or an unhashed one nothing has
+    answered, means the folder is not; and at least one file must have
+    matched. And a manifest that `counts`, that is, one that names the
+    marker's job and was written after it, must be what accounts for it.
+
+    The superseded entries matter in a history, whose report holds every
+    job's records. Job B failing to read its own clip in the folder, and
+    repairing it, leaves an unhashed entry there that B's repair answers.
+    That entry is settled, and is no reason to take back the credit job A's
+    retry earned for the folder. So `supersede` settles files before
+    folders.
 
     For a classic manifest that is the manifest itself. An ASC MHL report
     lists files from every generation of its history, and a file matching
@@ -1328,8 +1337,10 @@ def _folder_answered(folder_key: str, newer: VerifyReport,
     """
     prefix = folder_key.rstrip(os.sep) + os.sep
     under = [v for v in newer.verdicts if _entry_key(v.path).startswith(prefix)]
-    if not under or not all(v.result is EntryResult.OK and v.expected
-                            for v in under):
+    matched = [v for v in under if v.result is EntryResult.OK and v.expected]
+    settled = [v for v in under if v.result is EntryResult.NO_CHECKSUM
+               and v.superseded_by is not None]
+    if not matched or len(matched) + len(settled) != len(under):
         return None
     if not newer.listings:
         return newer.manifest if counts(newer.manifest) else None
@@ -1407,50 +1418,70 @@ def supersede(reports: list[VerifyReport]) -> None:
             jobs[manifest] = _recorded_job_name(manifest)
         return jobs[manifest]
 
-    for older in reports:
-        pending = [v for v in older.verdicts
-                   if v.result is EntryResult.NO_CHECKSUM and v.superseded_by is None]
-        if not pending:
-            continue
-        for newer in reports:
-            if newer is older or not _same_root(newer, older):
+    def sweep(folders: bool) -> bool:
+        """One pass over every pair of reports, answering files or folder
+        markers. Returns whether anything was superseded."""
+        changed = False
+        for older in reports:
+            pending = [v for v in older.verdicts
+                       if v.result is EntryResult.NO_CHECKSUM
+                       and v.superseded_by is None]
+            if not pending:
                 continue
-            matched = {_entry_key(v.path): v for v in newer.verdicts
-                       if v.result is EntryResult.OK and v.expected}
-            for verdict in pending:
-                if verdict.superseded_by is not None:
+            for newer in reports:
+                if newer is older or not _same_root(newer, older):
                     continue
-                failed_in = verdict.recorded_in or older.manifest
+                matched = {_entry_key(v.path): v for v in newer.verdicts
+                           if v.result is EntryResult.OK and v.expected}
+                for verdict in pending:
+                    if verdict.superseded_by is not None:
+                        continue
+                    failed_in = verdict.recorded_in or older.manifest
 
-                def same_job_later(manifest: Path, failed_in: Path = failed_in) -> bool:
-                    return (_same_job(job_of(failed_in), job_of(manifest))
-                            and _is_newer(manifest, failed_in, when))
+                    def same_job_later(manifest: Path,
+                                       failed_in: Path = failed_in) -> bool:
+                        return (_same_job(job_of(failed_in), job_of(manifest))
+                                and _is_newer(manifest, failed_in, when))
 
-                key = _entry_key(verdict.path)
-                answer = matched.get(key)
-                if answer is not None:
-                    # The record the file was checked against, then any
-                    # earlier generation that recorded the same digest: job
-                    # A's retry still answers A's failure after job B listed
-                    # the same bytes and became the latest record.
-                    candidates = [
-                        (answer.recorded_in or newer.manifest,
-                         answer.expected_size, answer.expected_modified),
-                        *((w.recorded_in, w.size, w.modified)
-                          for w in answer.agreed_by if w.recorded_in is not None)]
-                    for answered_in, size, modified in candidates:
-                        if _same_facts(verdict.expected_size,
-                                       verdict.expected_modified, size, modified):
-                            if _is_newer(answered_in, failed_in, when):
+                    key = _entry_key(verdict.path)
+                    answer = matched.get(key)
+                    if folders:
+                        if answer is None and _records_nothing(verdict):
+                            verdict.superseded_by = _folder_answered(
+                                key, newer, same_job_later)
+                    elif answer is not None:
+                        # The record the file was checked against, then any
+                        # earlier generation that recorded the same digest:
+                        # job A's retry still answers A's failure after job B
+                        # listed the same bytes and became the latest record.
+                        candidates = [
+                            (answer.recorded_in or newer.manifest,
+                             answer.expected_size, answer.expected_modified),
+                            *((w.recorded_in, w.size, w.modified)
+                              for w in answer.agreed_by
+                              if w.recorded_in is not None)]
+                        for answered_in, size, modified in candidates:
+                            if _same_facts(verdict.expected_size,
+                                           verdict.expected_modified,
+                                           size, modified):
+                                if _is_newer(answered_in, failed_in, when):
+                                    verdict.superseded_by = answered_in
+                                    break
+                            elif (_records_nothing(verdict)
+                                  and same_job_later(answered_in)):
                                 verdict.superseded_by = answered_in
                                 break
-                        elif (_records_nothing(verdict)
-                              and same_job_later(answered_in)):
-                            verdict.superseded_by = answered_in
-                            break
-                elif _records_nothing(verdict):
-                    verdict.superseded_by = _folder_answered(
-                        key, newer, same_job_later)
+                    changed = changed or verdict.superseded_by is not None
+        return changed
+
+    # Files first. A folder is accounted for only when everything listed
+    # under it is, and an unhashed file there may be answered by a manifest
+    # that comes later in the list than the one being asked about the
+    # folder. Then folders, until nothing changes: a marker can sit under
+    # another marker's folder.
+    sweep(folders=False)
+    while sweep(folders=True):
+        pass
 
 
 def verify_tree(root: Path, **options) -> list[VerifyReport]:

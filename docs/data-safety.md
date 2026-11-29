@@ -353,7 +353,9 @@ any generation lists is judged by the latest generation that lists it:
   between a history and a classic manifest too: a classic folder marker is
   answered by a generation of the same job only while that generation's own
   listing of the folder still stands whole, not because some file under the
-  folder happens to match.
+  folder happens to match. Another job's unhashed entry under the folder
+  does not hold the marker open once that entry has itself been superseded;
+  files are settled first, then folders.
 - For this a report keeps, per path, one earlier record for each distinct
   job and source that agrees with the latest record: the one with the latest
   recorded time, so a generation with a later number and an earlier date
