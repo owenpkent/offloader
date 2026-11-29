@@ -25,9 +25,11 @@ from ..util import (
     format_file_datetime,
     format_fps,
     format_job_datetime,
+    format_sample_rate,
     format_size,
 )
 from . import fonts, icons, layout
+from .csv_report import UNRESOLVED_TITLE
 
 
 @dataclass(frozen=True)
@@ -236,7 +238,12 @@ class PdfReport:
                 ("Offload Start Date: ", format_job_datetime(job.started)),
                 ("Offload Finish Date: ", format_job_datetime(finished)),
                 ("Total Time: ", format_elapsed(job.elapsed_sec)),
-                ("Video Files: ", str(job.video_files)),
+                # The reference gives this grid exactly four rows, so a
+                # sound card borrows the cell rather than growing one. On a
+                # card with no picture, "Video Files: 0" is the only number on
+                # the page that tells the reader nothing.
+                (("Audio Files: ", str(job.audio_files)) if job.is_audio_only
+                 else ("Video Files: ", str(job.video_files))),
             ],
             [
                 ("", ""),
@@ -338,16 +345,52 @@ class PdfReport:
             if slate_runs:
                 lines.append(slate_runs)
 
+        sound = media.sound
+        if sound:
+            # The sound department's slate, in the same shape as the camera's:
+            # a reader hunting for scene and take should not have to learn two
+            # layouts depending on which cart the card came off.
+            slate_runs: list[Run] = []
+            if sound.slate():
+                slate_runs.append(_label(sound.slate()))
+            if sound.circled:
+                if slate_runs:
+                    slate_runs.append(_value(layout.RUN_SEPARATOR))
+                slate_runs.append(_label("CIRCLED"))
+            if slate_runs:
+                lines.append(slate_runs)
+            if sound.note:
+                lines.append([_label("Note: "), _value(sound.note)])
+
         for track in media.audio_tracks[:1]:
             name = channel_layout_name(track.channels, track.layout)
             detail = [track.codec]
-            if track.bit_rate_kbps:
-                detail.append(f"{track.bit_rate_kbps:.2f} kb/s")
-            if track.sample_rate_hz:
-                detail.append(f"{track.sample_rate_hz} hz")
+            if media.is_audio:
+                # On a sound card this line is the format line, not a footnote
+                # to a picture, so it reads the way a sound report reads:
+                # "48 kHz / 24-bit". The video path below is left exactly as
+                # the reference renders it.
+                rate = format_sample_rate(track.sample_rate_hz)
+                if rate:
+                    detail.append(rate)
+                if track.bit_depth:
+                    detail.append(f"{track.bit_depth}-bit")
+                if track.bit_rate_kbps:
+                    detail.append(f"{track.bit_rate_kbps:.2f} kb/s")
+            else:
+                if track.bit_rate_kbps:
+                    detail.append(f"{track.bit_rate_kbps:.2f} kb/s")
+                if track.sample_rate_hz:
+                    detail.append(f"{track.sample_rate_hz} hz")
             count = len(media.audio_tracks)
+            if media.is_audio and sound.track_names:
+                # What each channel *was* beats what shape it is: "Boom, Lav 1"
+                # tells an editor something "2 Stereo track" cannot.
+                head = ", ".join(sound.track_names)
+            else:
+                head = f"{count} {name} track" + ("s" if count > 1 else "")
             lines.append([
-                _label(f"{count} {name} track" + ("s" if count > 1 else "")),
+                _label(head),
                 _value(layout.RUN_SEPARATOR + layout.RUN_SEPARATOR.join(detail)),
             ])
 
@@ -506,6 +549,62 @@ class PdfReport:
 
         self.y = top + height
 
+    # ------------------------------------------------------------ unresolved
+    def _draw_unresolved(self) -> None:
+        """What a timeline job did not supply, after everything it did.
+
+        Only drawn when there is something to say, so a card's report keeps
+        the reference layout exactly. "Final Status: Incomplete" in the header
+        points here.
+        """
+        lines = self.job.unresolved
+        size = layout.SIZE_META
+        pitch = size + 2.5
+        self._ensure(layout.DETAIL_TITLE_GAP + layout.DETAIL_PITCH)
+        baseline = self.y + layout.DETAIL_TITLE_GAP
+        self._draw_text(layout.DETAIL_TITLE_X, baseline,
+                        f"{UNRESOLVED_TITLE} ({len(lines)})",
+                        layout.SIZE_HEADER, bold=True, color=layout.COLOR_LABEL)
+        self.y = baseline + 4.0
+        width = layout.DETAIL_MAX_X - layout.DETAIL_NAME_X
+        for line in lines:
+            # Wrapped, never elided: the middle of a path is often the part
+            # that says which of two same-named files is meant.
+            for index, piece in enumerate(self._wrap(line, size, width)):
+                self._ensure(pitch)
+                self.y += pitch
+                x = layout.DETAIL_NAME_X + (0.0 if index == 0 else 8.0)
+                self._draw_text(x, self.y, piece, size)
+            self.y += 1.5
+
+    def _wrap(self, text: str, size: float, width: float) -> list[str]:
+        """Greedy word wrap at `size`, hard-splitting a word wider than a line."""
+        font = self._font(False)
+
+        def fits(candidate: str) -> bool:
+            return pdfmetrics.stringWidth(candidate, font, size) <= width - 8.0
+
+        lines: list[str] = []
+        current = ""
+        for word in text.split(" "):
+            candidate = f"{current} {word}" if current else word
+            if fits(candidate):
+                current = candidate
+                continue
+            if current:
+                lines.append(current)
+            current = ""
+            while word and not fits(word):
+                cut = len(word)
+                while cut > 1 and not fits(word[:cut]):
+                    cut -= 1
+                lines.append(word[:cut])
+                word = word[cut:]
+            current = word
+        if current:
+            lines.append(current)
+        return lines or [""]
+
     # ------------------------------------------------------------ build
     def build(self) -> Path:
         self._draw_header()
@@ -517,6 +616,9 @@ class PdfReport:
             self._draw_detail_header()
             for index, entry in enumerate(self.job.files):
                 self._draw_detail_entry(entry, index)
+
+        if self.job.unresolved:
+            self._draw_unresolved()
 
         self._draw_footer()
         self.canvas.save()
