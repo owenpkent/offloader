@@ -8,9 +8,13 @@ from pathlib import Path
 from ..models import Job
 from ..util import format_file_datetime, format_size, xml_safe
 
-#: First characters a spreadsheet reads as the start of a formula. Tab and
-#: carriage return are here because Excel strips them before deciding.
-_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r")
+#: First characters a spreadsheet reads as the start of a formula. Tab,
+#: carriage return and line feed are here because Excel strips them before
+#: deciding (OWASP CSV injection guidance). So are the full-width forms of
+#: `=`, `+`, `-` and `@` (U+FF1D, U+FF0B, U+FF0D, U+FF20), which some
+#: spreadsheet locales fold to the ASCII operators.
+_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r", "\n",
+                     "\uFF1D", "\uFF0B", "\uFF0D", "\uFF20")
 
 
 def _neutralise(value: str) -> str:

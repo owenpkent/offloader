@@ -196,7 +196,9 @@ def test_csv_has_a_row_per_destination(sample_job: Job, tmp_path: Path):
     assert record["Size (bytes)"] == "258758961"
 
 
-@pytest.mark.parametrize("trigger", ["=", "+", "-", "@", chr(9), chr(13)])
+@pytest.mark.parametrize("trigger", [
+    "=", "+", "-", "@", chr(9), chr(13), chr(10),
+    "\uFF1D", "\uFF0B", "\uFF0D", "\uFF20"])
 def test_csv_neutralises_formula_triggers_in_every_column(
         trigger: str, sample_job: Job, tmp_path: Path):
     """A card's names and metadata are untrusted; a spreadsheet would run a

@@ -365,19 +365,138 @@ def test_a_deleted_generation_keeps_its_entry_and_warns(tmp_path: Path):
     assert any("0001" in w and "missing" in w for w in job.warnings)
 
 
-def test_an_unreadable_chain_is_left_alone_and_warns(tmp_path: Path):
+def test_an_unreadable_chain_is_left_alone_and_fails_the_report(tmp_path: Path):
     _jobs, destination = _write_generations(tmp_path, 1)
     chain = destination / "ascmhl" / "ascmhl_chain.xml"
     chain.write_bytes(b"<ascmhldirectory><not closed")
     before = chain.read_bytes()
 
     job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
-    ascmhl.write_manifest(job, destination, when=WHEN)
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
 
     assert chain.read_bytes() == before
-    assert any("could not be read" in w and "not recorded" in w
-               for w in job.warnings)
+    assert manifest.is_file()
     assert len(ascmhl.existing_manifests(destination)) == 2
+    assert any("ASC MHL chain" in f and "could not be read" in f
+               and "not recorded" in f for f in job.report_failures)
+    assert _chain_warnings(job) == []
+
+
+def test_update_chain_raises_for_an_unreadable_chain(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.write_bytes(b"garbage")
+    with pytest.raises(ascmhl.ChainUpdateError):
+        ascmhl.update_chain(destination)
+    assert chain.read_bytes() == b"garbage"
+
+
+def _sequence_list(destination: Path) -> list[str]:
+    chain = ET.parse(destination / "ascmhl" / "ascmhl_chain.xml").getroot()
+    return [node.get("sequencenr") for node in chain]
+
+
+def test_a_removed_generation_file_never_hands_its_number_on(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 2)
+    ascmhl.existing_manifests(destination)[-1].unlink()
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert _sequence_list(destination) == ["1", "2", "3"]
+
+
+def test_an_unrecorded_file_reusing_a_recorded_number_is_not_appended(
+        tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 2)
+    directory = destination / "ascmhl"
+    second = ascmhl.existing_manifests(destination)[-1]
+    # Same number as the recorded second generation, different name.
+    (directory / second.name.replace("0002_", "0002_other_", 1)).write_bytes(
+        second.read_bytes())
+    chain = directory / "ascmhl_chain.xml"
+    before = chain.read_bytes()
+
+    _path, warnings = ascmhl.update_chain(destination)
+
+    assert chain.read_bytes() == before
+    assert _sequence_list(destination) == ["1", "2"]
+    assert any("0002" in w and "already recorded" in w for w in warnings)
+
+
+def _fail_replace(monkeypatch):
+    import errno
+    import os
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ascmhl.os, "replace", full)
+    assert ascmhl.os is os
+
+
+def test_a_failed_chain_write_keeps_the_old_chain_and_fails_the_report(
+        tmp_path: Path, monkeypatch):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    before = chain.read_bytes()
+    before_names = sorted(p.name for p in directory.iterdir())
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    _fail_replace(monkeypatch)
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert manifest.is_file()
+    assert chain.read_bytes() == before
+    # Only the new generation was added: no temporary file is left behind.
+    assert sorted(p.name for p in directory.iterdir()) == sorted(
+        before_names + [manifest.name])
+    assert any("ASC MHL chain" in f and "No space left" in f
+               for f in job.report_failures)
+
+
+def test_a_failed_chain_write_raises_from_update_chain(
+        tmp_path: Path, monkeypatch):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    _fail_replace(monkeypatch)
+    with pytest.raises(ascmhl.ChainUpdateError):
+        ascmhl.write_chain(destination)
+
+
+def test_the_chain_is_replaced_through_a_temporary_file(
+        tmp_path: Path, monkeypatch):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    seen = []
+    real = ascmhl.os.replace
+
+    def spy(source, target):
+        seen.append((Path(source), Path(target)))
+        real(source, target)
+
+    monkeypatch.setattr(ascmhl.os, "replace", spy)
+    ascmhl.write_chain(destination)
+    (source, target), = seen
+    assert target.name == "ascmhl_chain.xml"
+    assert source.parent == target.parent
+    assert not ascmhl._MANIFEST_PATTERN.match(source.name)
+    assert not source.exists()
+
+
+def test_an_unwritable_chain_exits_with_reports_failed(tmp_path: Path):
+    card = tmp_path / "card"
+    card.mkdir()
+    (card / "C001.mov").write_bytes(b"clip bytes" * 100)
+    destination = tmp_path / "dst"
+    occupied = destination / "ascmhl" / "ascmhl_chain.xml"
+    occupied.mkdir(parents=True)
+
+    code = cli.main(["offload", "--source", str(card), "--dest",
+                     str(destination), "--report", "ascmhl", "--no-probe",
+                     "--quiet", "--retries", "1"])
+
+    assert code == 5
+    assert occupied.is_dir()
 
 
 def test_a_missing_chain_is_rebuilt_and_warns(tmp_path: Path):

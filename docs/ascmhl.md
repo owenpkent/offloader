@@ -112,17 +112,31 @@ generations that have none. It does not rehash what is on disk and rewrite the
 record, which would hand a manifest that was edited or bit-rotted a fresh,
 matching C4 and let a deleted one vanish from the chain.
 
+The file is replaced atomically: the new chain is written to a temporary file
+in the `ascmhl/` folder and renamed over the old one, so a failed write (a full
+disk) leaves the existing chain exactly as it was. A new generation's sequence
+number is above both the highest manifest on disk and the highest number the
+chain records, so a number is never reused, even after a generation file is
+deleted.
+
 Where the chain and the disk disagree, the entry is kept and the job gets a
 warning, which the terminal prints and the app shows when the job ends (the
 PDF, HTML and CSV reports do not print job warnings):
 
 - a recorded generation's file is missing, or hashes to something other than
   its recorded C4: the chain no longer matches it;
-- the chain file exists but cannot be read: it is left byte for byte as it was,
-  and the new generation is not recorded in it;
+- a manifest on disk is not in the chain by name, but its number is already
+  recorded for a different file: the chain is kept as recorded and the file is
+  not added;
 - the chain file is missing while earlier generations exist: a new chain is
   written for the generations present, and those earlier ones are attested only
   from now.
+
+When the new generation cannot be recorded at all, because the chain file
+exists but cannot be read (it is left byte for byte as it was) or the
+replacement could not be written, that is a report failure, not a warning: the
+generation file is still listed as written, the job reads
+`Verified, reports failed` and the CLI exits `5`.
 
 `offloader verify` does not read the chain file yet, so a tampered or missing
 generation is reported at write time only; verification does not check it.

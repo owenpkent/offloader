@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import datetime as _dt
 import glob
+import os
 import platform
 import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -222,12 +224,31 @@ def existing_manifests(root: Path) -> list[Path]:
     return [path for _, path in sorted(found)]
 
 
+def _recorded_numbers(root: Path) -> list[int]:
+    """Every sequence number the chain records, whether or not its file is
+    still on disk. Empty when the chain is absent or cannot be read."""
+    target = ascmhl_dir(root) / CHAIN_FILENAME
+    recorded = _read_chain(target) if target.is_file() else None
+    numbers: list[int] = []
+    for sequence, _name, _c4 in recorded or []:
+        try:
+            numbers.append(int(sequence))
+        except ValueError:
+            continue
+    return numbers
+
+
 def next_sequence(root: Path) -> int:
-    manifests = existing_manifests(root)
-    if not manifests:
-        return 1
-    last = _MANIFEST_PATTERN.match(manifests[-1].name)
-    return int(last.group(1)) + 1
+    """One above every number in use: on disk, and recorded in the chain.
+
+    The chain outlives a deleted generation file, so counting files alone
+    would hand the number of a removed generation to the next one and leave
+    two chain entries with the same sequence.
+    """
+    used = [int(_MANIFEST_PATTERN.match(path.name).group(1))
+            for path in existing_manifests(root)]
+    used.extend(_recorded_numbers(root))
+    return max(used, default=0) + 1
 
 
 def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
@@ -289,7 +310,15 @@ def _sanitise_tree(element: ET.Element) -> None:
             node.attrib[key] = xml_safe(value)
 
 
-def _indent_and_write(element: ET.Element, path: Path) -> None:
+class ChainUpdateError(Exception):
+    """The new generation could not be recorded in the ASC MHL chain.
+
+    Raised when the chain file cannot be read (it is then left untouched) or
+    the replacement could not be written (the existing chain is then kept).
+    """
+
+
+def _serialise(element: ET.Element) -> bytes:
     # ElementTree writes the declaration with single quotes; the reference
     # implementation and the spec's examples use double. Match them, so a
     # manifest can be diffed against another tool's output directly.
@@ -297,8 +326,43 @@ def _indent_and_write(element: ET.Element, path: Path) -> None:
     ET.indent(element, space="  ")
     declaration = '<?xml version="1.0" encoding="UTF-8"?>\n'
     body = ET.tostring(element, encoding="unicode")
+    return (declaration + body + "\n").encode("utf-8")
+
+
+def _indent_and_write(element: ET.Element, path: Path) -> None:
+    payload = _serialise(element)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes((declaration + body + "\n").encode("utf-8"))
+    path.write_bytes(payload)
+
+
+def _replace_atomically(element: ET.Element, path: Path) -> None:
+    """Write `element` over `path` so a failure leaves the old file as it was.
+
+    The bytes go to a temporary file in the same folder, which replaces the
+    target in one step. Its name does not match the manifest pattern.
+    """
+    temporary: str | None = None
+    try:
+        payload = _serialise(element)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    except OSError as exc:
+        raise ChainUpdateError(
+            f"could not write {path.name}, so the existing chain was kept "
+            f"and the new generation was not recorded in it: {exc}") from exc
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
 def _read_chain(path: Path) -> list[tuple[str, str, str]] | None:
@@ -335,8 +399,10 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
     therefore kept exactly as they are, even when their file is missing or no
     longer hashes to what was recorded; that is reported instead.
 
-    Returns the chain path and a list of human-readable warnings. A chain
-    file that exists but cannot be read is left untouched.
+    Returns the chain path and a list of human-readable warnings. Raises
+    `ChainUpdateError` when the new generation could not be recorded: the
+    chain file exists but cannot be read (it is left untouched), or the
+    replacement could not be written (the existing chain is kept).
     """
     directory = ascmhl_dir(root)
     target = directory / CHAIN_FILENAME
@@ -347,11 +413,9 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
     if target.exists():
         read = _read_chain(target)
         if read is None:
-            warnings.append(
-                f"The ASC MHL chain file {target.name} could not be read, so "
-                "it was left as it is and the new generation was not recorded "
-                "in it.")
-            return target, warnings
+            raise ChainUpdateError(
+                f"{target.name} could not be read, so it was left as it is "
+                "and the new generation was not recorded in it")
         recorded = read
     elif len(manifests) > 1:
         warnings.append(
@@ -372,10 +436,20 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
                 "since it was recorded; the chain no longer matches it.")
 
     entries = list(recorded)
+    numbers = {sequence for sequence, _name, _c4 in recorded}
     for manifest in manifests:
         if manifest.name not in known:
-            sequence = int(_MANIFEST_PATTERN.match(manifest.name).group(1))
-            entries.append((str(sequence), manifest.name,
+            sequence = str(int(_MANIFEST_PATTERN.match(manifest.name).group(1)))
+            if sequence in numbers:
+                # Appending would put two entries under one number. Keep the
+                # chain as recorded and say so.
+                warnings.append(
+                    f"ASC MHL generation {sequence.zfill(4)} ({manifest.name}) "
+                    "is not in the chain, and that number is already recorded "
+                    "for a different file; it was not added.")
+                continue
+            numbers.add(sequence)
+            entries.append((sequence, manifest.name,
                             c4_of_bytes(manifest.read_bytes())))
 
     chain = ET.Element("ascmhldirectory", {"xmlns": DIRECTORY_NAMESPACE})
@@ -383,7 +457,7 @@ def update_chain(root: Path) -> tuple[Path, list[str]]:
         node = ET.SubElement(chain, "hashlist", {"sequencenr": sequence})
         ET.SubElement(node, "path").text = name
         ET.SubElement(node, "c4").text = c4
-    _indent_and_write(chain, target)
+    _replace_atomically(chain, target)
     return target, warnings
 
 
@@ -488,7 +562,12 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
     _indent_and_write(manifest, target)
     # Surfaced on the job: the chain is evidence, and a generation it no longer
     # matches must not pass in silence.
-    job.warnings.extend(update_chain(root)[1])
+    try:
+        job.warnings.extend(update_chain(root)[1])
+    except ChainUpdateError as exc:
+        # The generation file is already written and is returned as such; the
+        # missing chain entry is a report failure (exit 5), not a warning.
+        job.report_failures.append(f"ASC MHL chain for {root}: {exc}")
     return target
 
 

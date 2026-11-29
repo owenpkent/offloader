@@ -28,7 +28,8 @@ project uses [semantic versioning][semver].
 ### Fixed
 
 - **A filename could run as a formula in the CSV report.** A cell starting
-  with `=`, `+`, `-`, `@`, a tab or a carriage return (a file called
+  with `=`, `+`, `-`, `@`, a tab, a carriage return, a line feed or a
+  full-width `=`, `+`, `-` or `@` (a file called
   `=HYPERLINK(...)`, or media metadata) was evaluated when the CSV was opened
   in a spreadsheet. Such text cells now carry a leading apostrophe; numbers and
   the header are unchanged. The `resolve --csv` table gets the same treatment.
@@ -36,8 +37,12 @@ project uses [semantic versioning][semver].
   rehashed whatever generations were on disk, so a generation that had been
   edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
   the chain. The chain is now append-only: recorded entries are kept as they
-  were, and a generation that is missing or no longer matches, an unreadable
-  chain (left untouched) and a missing chain (rebuilt) each add a job warning.
+  were, and a generation that is missing or no longer matches, or a missing
+  chain (rebuilt), adds a job warning. The chain is replaced atomically, so a
+  failed write keeps the old one. Sequence numbers never reuse a number the
+  chain records. A chain that cannot be read (left untouched) or written
+  leaves the new generation unrecorded, which is a report failure: the job
+  reads `Verified, reports failed` and the CLI exits 5.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported
