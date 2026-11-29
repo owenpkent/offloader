@@ -1696,9 +1696,15 @@ def run(source_root: Path, options: OffloadOptions,
                         # the job before promotion. JobCancelled is not an
                         # OSError, so retry_mod.call lets it propagate.
                         dst_sum, verify_attempts = retry_mod.call(
-                            lambda p=partial: hash_file(
+                            lambda p=partial, _i=index, _s=source, _z=stat.st_size:
+                            hash_file(
                                 p, options.algorithm,
-                                checkpoint=control.checkpoint if control else None),
+                                checkpoint=control.checkpoint if control else None,
+                                on_bytes=lambda n: emit(ProgressEvent(
+                                    _i, len(files), _s.name, "verify",
+                                    n, _z,
+                                    counters.job_bytes_done,
+                                    counters.job_bytes_total))),
                             options.retry,
                             sleep=_sleeper(control),
                         )
@@ -2097,7 +2103,12 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                                    0, stat.st_size, done, total))
         if algorithm.factory is not None:
             try:
-                entry.checksum = hash_file(source, options.algorithm)
+                entry.checksum = hash_file(
+                    source, options.algorithm,
+                    on_bytes=lambda n, _i=index, _s=source, _z=stat.st_size, _d=done:
+                        progress(ProgressEvent(_i, len(files), _s.name, "verify",
+                                               n, _z, _d + n, total))
+                        if progress else None)
             except OSError:
                 entry.checksum = None
         done += stat.st_size
@@ -2161,6 +2172,12 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
                 job.warnings.append(
                     f"{source.name}: metadata could not be read ({exc})")
         job.files.append(entry)
+
+    if progress and files:
+        # The last per-file event fires before that file is hashed, so say
+        # outright that the job is complete.
+        progress(ProgressEvent(len(files) - 1, len(files), files[-1].name, "verify",
+                               stat.st_size, stat.st_size, total, total))
 
     # Claim a verification level only for work this call did. Anything that
     # was not read back (no hash algorithm, or the source standing in as its

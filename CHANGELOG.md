@@ -623,6 +623,15 @@ project uses [semantic versioning][semver].
   exactly, because there the byte is the useful fact; a run of them is bounded
   by the first and the last, because there it is not.
 
+- **Progress lines when stderr is not a terminal.** A background job, CI run
+  or redirected log used to print nothing until the final summary, so a
+  six-hour `offloader report` was indistinguishable from a hung one. Off a TTY,
+  `offload`, `report` and `verify` now write plain newline-terminated lines
+  (percent of job bytes, files done/total, file name, throughput and ETA): one
+  when a file starts, one every 30 s (including partway through a single large
+  file, via a new `on_bytes` callback on `hash_file`), and one on completion. The single-line
+  bar on a terminal is unchanged and `--quiet` still silences both.
+
 ### Fixed
 
 Found by fuzzing the edges: `tests/test_fuzz_edges.py` for what a card can

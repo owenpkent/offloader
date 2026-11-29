@@ -706,7 +706,9 @@ def test_cancel_during_the_second_destination_reread_records_the_missing_copy(
     verifies: list[str] = []
 
     def progress(event: engine.ProgressEvent) -> None:
-        if event.stage == "verify":
+        # A reread announces itself with a zero-byte event, then reports
+        # bytes as it goes: count rereads, not their progress lines.
+        if event.stage == "verify" and event.bytes_done == 0:
             verifies.append(event.file_name)
             if len(verifies) == 2:
                 control.cancel()
@@ -780,7 +782,9 @@ def test_a_cancelled_destination_never_verifies_from_its_manifests(
     verifies: list[str] = []
 
     def progress(event: engine.ProgressEvent) -> None:
-        if event.stage == "verify":
+        # A reread announces itself with a zero-byte event, then reports
+        # bytes as it goes: count rereads, not their progress lines.
+        if event.stage == "verify" and event.bytes_done == 0:
             verifies.append(event.file_name)
             if len(verifies) == 2:
                 control.cancel()
