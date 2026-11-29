@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .companions import UNDECODABLE_SUFFIXES
 from .models import MediaInfo
 
 #: Cell size in pixels. The PDF draws each cell at 137.6 x 78 pt, so 276 x 156
@@ -22,6 +23,50 @@ CELL_HEIGHT = 156
 def ffmpeg_path() -> str | None:
     return shutil.which("ffmpeg")
 
+
+class DecoderMemo:
+    """Remembers, per file suffix, that this ffmpeg produced no frames.
+
+    A decoder ffmpeg lacks, BRAW without the Blackmagic SDK being the common
+    case, fails identically for every clip, and paying four doomed process
+    spawns per clip is a real cost on a several-hundred-clip card. Suffixes in
+    `UNDECODABLE_SUFFIXES` go dead on their first failure. Any other suffix
+    (a `.mov` or proxy `.mp4` that ffmpeg normally reads) goes dead only after
+    `DEAD_AFTER` consecutive failures with no success in between, so one
+    truncated clip cannot silence every later clip of its kind.
+
+    One memo lives for one job, so a swapped-in ffmpeg gets a fresh chance and
+    a bad file can mute at most one offload's contact sheet, never the tool's.
+    """
+
+    #: Consecutive failures before an ordinarily decodable suffix is written off.
+    DEAD_AFTER = 3
+
+    def __init__(self) -> None:
+        self._dead: set[str] = set()
+        self._failures: dict[str, int] = {}
+        self._tripped: list[str] = []
+
+    def is_dead(self, source: Path) -> bool:
+        return source.suffix.lower() in self._dead
+
+    def record_success(self, source: Path) -> None:
+        self._failures.pop(source.suffix.lower(), None)
+
+    def record_failure(self, source: Path) -> None:
+        suffix = source.suffix.lower()
+        if suffix in self._dead:
+            return
+        count = self._failures.get(suffix, 0) + 1
+        self._failures[suffix] = count
+        if suffix in UNDECODABLE_SUFFIXES or count >= self.DEAD_AFTER:
+            self._dead.add(suffix)
+            self._tripped.append(suffix)
+
+    def pop_tripped(self) -> list[str]:
+        """Suffixes that went dead since the last call, for a job warning."""
+        tripped, self._tripped = self._tripped, []
+        return tripped
 
 def _sample_offsets(duration: float, count: int) -> list[float]:
     """Evenly spaced sample points, biased off the very start and end so we
@@ -41,11 +86,17 @@ def extract(
     out_dir: Path,
     count: int = 4,
     timeout: float = 60.0,
+    memo: DecoderMemo | None = None,
 ) -> list[Path]:
     """Grab `count` thumbnails. Returns [] if ffmpeg is missing, the file has
-    no video stream, or extraction fails — thumbnails are never load-bearing."""
+    no video stream, or extraction fails, thumbnails are never load-bearing.
+
+    With a `memo`, a suffix whose every extraction failed is skipped for the
+    rest of that memo's lifetime instead of re-spawning ffmpeg per clip."""
     exe = ffmpeg_path()
     if exe is None or not media.is_video or not media.duration_sec:
+        return []
+    if memo is not None and memo.is_dead(source):
         return []
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -81,4 +132,11 @@ def extract(
         if proc.returncode == 0 and target.exists() and target.stat().st_size > 0:
             results.append(target)
 
+    if memo is not None and results:
+        memo.record_success(source)
+    elif memo is not None:
+        # Every sample offset failed after real attempts (ffmpeg present, a
+        # video stream, a duration). Either a decoder this ffmpeg lacks or one
+        # bad clip; the memo tells the two apart by repetition.
+        memo.record_failure(source)
     return results

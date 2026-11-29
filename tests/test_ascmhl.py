@@ -15,7 +15,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from offloader import ascmhl, engine, verify
+from offloader import ascmhl, cli, engine, verify
 from offloader.hashers import c4_of_bytes, hash_file
 from offloader.models import VerificationMode
 
@@ -95,6 +95,19 @@ def test_directory_hashes_match_the_reference_implementation():
         for name, digest in REF_DIGESTS.items()
     ]
     assert ascmhl.hash_of_hashes(structure, "xxh64") == REF_CLIPS_STRUCTURE
+
+
+def test_directory_hashes_is_keyed_by_path_and_agrees_with_the_reference():
+    """The verifier recomputes through this entry point, so it has to produce
+    what the writer records, including for the root, which the manifest keeps
+    under `roothash` rather than as a `directoryhash`."""
+    hashes = ascmhl.directory_hashes(
+        [(Path(name), digest) for name, digest in REF_DIGESTS.items()], "xxh64")
+
+    assert hashes["Clips"] == (REF_CLIPS_CONTENT, REF_CLIPS_STRUCTURE)
+    assert set(hashes) == {".", "Clips"}
+    # The root folds in `Clips`, so it is not the same pair.
+    assert hashes["."] != hashes["Clips"]
 
 
 def test_hash_of_hashes_is_order_independent():
@@ -328,7 +341,315 @@ def test_classic_mhl_still_verifies(tmp_path: Path):
 
     job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
     manifest = write_mhl(job, destination / "A001_Reports" / "JobReport.mhl")
-    assert verify.verify_manifest(manifest).passed
+    report = verify.verify_manifest(manifest)
+    assert report.passed
+    # MHL 1.1 has no directory hashes, so there is nothing to re-check.
+    assert report.directories == []
+
+
+# ------------------------------------------------- verifying directory hashes
+
+
+def _directory(report: verify.VerifyReport, relative: str):
+    return next(v for v in report.directories if v.relative == relative)
+
+
+def test_verify_rechecks_the_recorded_directory_hashes(history):
+    _job, destination, _manifest = history
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+
+    # The root, written as `roothash`, and `Clips`, the one subdirectory.
+    assert sorted(v.relative for v in report.directories) == [".", "Clips"]
+    assert all(v.result is verify.DirectoryResult.OK for v in report.directories)
+    assert "directory hashes" in report.summary()
+
+
+def test_a_rename_fails_as_a_missing_file_and_names_the_new_file(history):
+    """Unlisted files are never hashed, so a rename is not proven to be only a
+    rename. It still fails: the listed name is gone, every directory above it
+    differs, and the new name is shown alongside."""
+    _job, destination, _manifest = history
+    clips = destination / "Clips"
+    (clips / "A002C006_141024_R2EC.mov").rename(clips / "A002C099_141024_R2EC.mov")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert not report.passed
+    assert [v.result for v in report.failures] == [verify.EntryResult.MISSING]
+    assert any(p.name == "A002C099_141024_R2EC.mov" for p in report.unlisted)
+
+    for relative in ("Clips", "."):
+        verdict = _directory(report, relative)
+        assert verdict.result is verify.DirectoryResult.CHANGED
+        assert verdict.explained_by_files
+
+
+def test_a_file_moved_between_directories_is_caught(history):
+    """A move leaves the old path missing, which fails the verdict, and the
+    directory it left no longer matches."""
+    _job, destination, _manifest = history
+    (destination / "Sidecar.txt").rename(destination / "Clips" / "Sidecar.txt")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert not report.passed
+    assert [v.result for v in report.failures] == [verify.EntryResult.MISSING]
+    assert _directory(report, ".").result is verify.DirectoryResult.CHANGED
+
+
+def test_a_new_file_is_unlisted_but_changes_no_hash(history):
+    """The directory hashes cover the job's files only, as the writer's did, so
+    something that arrived is information and not a failure."""
+    _job, destination, _manifest = history
+    (destination / "Clips" / "extra.mov").write_bytes(b"not in the manifest")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert all(v.ok for v in report.directories)
+    assert any(p.name == "extra.mov" for p in report.unlisted)
+
+
+def test_a_deleted_directory_reads_as_missing(history):
+    _job, destination, _manifest = history
+    clips = destination / "Clips"
+    for child in clips.iterdir():
+        child.unlink()
+    clips.rmdir()
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert _directory(report, "Clips").result is verify.DirectoryResult.MISSING
+
+
+def test_a_corrupt_file_is_not_re_reported_for_every_directory_above_it(history):
+    """A flipped bit invalidates every directory hash up to the root. Saying so
+    three times over would bury the one line that matters."""
+    _job, destination, _manifest = history
+    victim = destination / "Clips" / "A002C006_141024_R2EC.mov"
+    payload = bytearray(victim.read_bytes())
+    payload[0] ^= 0x01
+    victim.write_bytes(bytes(payload))
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    verdict = _directory(report, "Clips")
+    assert verdict.result is verify.DirectoryResult.CHANGED
+    assert verdict.explained_by_files
+    assert "accounted for by the file failures" in verdict.describe()
+
+
+def test_an_ignored_file_is_kept_out_of_the_recomputation(tmp_path: Path):
+    """A file the manifest was told to ignore is not evidence. Folding it in
+    would fail every directory above it for a file nobody claimed to have
+    copied."""
+    job, destination = _offload(tmp_path, dict(PLACEHOLDER_FILES))
+    (destination / "Clips" / ".DS_Store").write_bytes(b"finder droppings\n")
+    ascmhl.write_manifest(job, destination, when=WHEN,
+                          ignore_patterns=["ascmhl", ".DS_Store"])
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed
+    assert not report.unlisted
+
+
+def test_directory_checking_can_be_turned_off(history):
+    _job, destination, _manifest = history
+    (destination / "Clips" / "A002C006_141024_R2EC.mov").rename(
+        destination / "Clips" / "renamed.mov")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0],
+                                    check_directories=False)
+    assert report.directories == []
+
+
+# --------------------------------------------------- the job's own paperwork
+
+
+def _cli_offload(tmp_path: Path, reports: str, extra: list[str] | None = None) -> Path:
+    """A real offload through the CLI, which is what writes the reports.
+
+    The fixtures above call `write_manifest` directly, so the destination they
+    build has no `<name>_Reports` folder in it, which is exactly why nothing
+    caught the tool's own output being counted as a change to the tree.
+    """
+    source = tmp_path / "card" / "Clips"
+    source.mkdir(parents=True)
+    (source / "A001_C001.mov").write_bytes(b"footage " * 500)
+    (tmp_path / "card" / "readme.txt").write_bytes(b"shot notes\n")
+
+    destination = tmp_path / "dest"
+    assert cli.main(["offload", "--source", str(tmp_path / "card"),
+                     "--dest", str(destination), "--name", "A001",
+                     "--report", reports, "--quiet", *(extra or [])]) == 0
+    return destination
+
+
+def _offload_card(tmp_path: Path, card_name: str, destination: Path,
+                  reports: str = "ascmhl,csv,pdf", job_name: str | None = None):
+    card = tmp_path / card_name
+    (card / "Clips").mkdir(parents=True)
+    (card / "Clips" / f"{card_name}_C001.mov").write_bytes(
+        card_name.encode() * 400)
+    assert cli.main(["offload", "--source", str(card), "--dest", str(destination),
+                     "--name", job_name or card_name, "--report", reports,
+                     "--quiet"]) == 0
+
+
+def test_a_second_card_in_the_same_root_leaves_both_verified(tmp_path: Path):
+    """REGRESSION. Only the newest generation is found, and the verifier used
+    to hash card A001 and its reports as unexpected files and fold them into
+    the root hash, failing a healthy pair of copies."""
+    destination = tmp_path / "shoot"
+    _offload_card(tmp_path, "A001", destination)
+    _offload_card(tmp_path, "A002", destination)
+
+    manifests = verify.find_manifests(destination)
+    assert len(manifests) == 1
+    report = verify.verify_manifest(manifests[0])
+    assert report.passed, report.summary()
+    assert all(v.ok for v in report.directories)
+    # The other card is mentioned, not hashed and not a failure.
+    assert any("A001_C001.mov" in p.name for p in report.unlisted)
+    assert cli.main(["verify", str(destination), "--quiet"]) == 0
+
+
+def test_unlisted_files_are_never_hashed(tmp_path: Path, monkeypatch):
+    destination = tmp_path / "shoot"
+    _offload_card(tmp_path, "A001", destination)
+    (destination / "other.bin").write_bytes(b"someone else's terabytes")
+
+    hashed: list[str] = []
+    real = verify.hash_file
+    monkeypatch.setattr(verify, "hash_file",
+                        lambda path, *a, **k: (hashed.append(Path(path).name),
+                                               real(path, *a, **k))[1])
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed
+    assert "other.bin" not in hashed
+    assert any(p.name == "other.bin" for p in report.unlisted)
+
+
+def test_os_junk_dropped_into_the_destination_is_not_reported(tmp_path: Path):
+    destination = tmp_path / "shoot"
+    _offload_card(tmp_path, "A001", destination)
+    (destination / "Clips" / ".DS_Store").write_bytes(b"finder")
+    (destination / "Clips" / "._A001_C001.mov").write_bytes(b"fork")
+    (destination / "Thumbs.db").write_bytes(b"explorer")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert report.unlisted == []
+
+
+def test_a_job_name_with_glob_characters_verifies_clean(tmp_path: Path):
+    """REGRESSION. The reports folder was recorded as the literal
+    `Shoot [Day 1]_Reports`, which fnmatch reads as a character class."""
+    destination = tmp_path / "shoot"
+    _offload_card(tmp_path, "A001", destination, job_name="Shoot [Day 1]")
+
+    manifest = verify.find_manifests(destination)[0]
+    assert "<pattern>Shoot [[]Day 1]_Reports</pattern>" in         manifest.read_text(encoding="utf-8")
+    report = verify.verify_manifest(manifest)
+    assert report.passed, report.summary()
+    assert not any("_Reports" in str(p) for p in report.unlisted)
+
+
+def test_a_literal_ignore_entry_from_older_manifests_still_matches():
+    assert verify._ignored("Shoot [Day 1]_Reports/Job.pdf",
+                           ["Shoot [Day 1]_Reports"])
+    assert verify._ignored("Shoot [Day 1]_Reports/Job.pdf",
+                           ["Shoot [[]Day 1]_Reports"])
+    assert not verify._ignored("Shoot D_Reports/Job.pdf", ["Shoot [[]Day 1]_Reports"])
+
+
+def test_a_freshly_offloaded_card_verifies_clean(tmp_path: Path):
+    """REGRESSION. The reports land inside the destination after the manifest
+    is written, so recomputing the root hash over everything on disk folded the
+    tool's own paperwork in and reported it as a change. A card that was just
+    copied has to verify."""
+    destination = _cli_offload(tmp_path, "ascmhl,csv,pdf")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert all(v.ok for v in report.directories), \
+        [v.describe() for v in report.directories]
+
+
+def test_the_manifest_records_where_the_paperwork_went(tmp_path: Path):
+    destination = _cli_offload(tmp_path, "ascmhl,csv")
+    text = verify.find_manifests(destination)[0].read_text(encoding="utf-8")
+
+    assert "<pattern>ascmhl</pattern>" in text
+    assert "<pattern>A001_Reports</pattern>" in text
+
+
+def test_a_relocated_report_directory_is_recorded_too(tmp_path: Path):
+    """`--report-dir` is why the path is recorded rather than assumed: the
+    conventional name is not where these went."""
+    destination = _cli_offload(tmp_path, "ascmhl,csv",
+                               ["--report-dir", str(tmp_path / "dest" / "paperwork")])
+    text = verify.find_manifests(destination)[0].read_text(encoding="utf-8")
+    assert "<pattern>paperwork</pattern>" in text
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+
+
+def test_a_report_directory_nested_two_levels_down_verifies_clean(tmp_path: Path):
+    """REGRESSION. The recorded pattern is a relative path, so `delivery/reports`
+    matched neither the whole path nor any single component of the files beneath
+    it, and the verifier hashed its own paperwork into the root."""
+    destination = _cli_offload(
+        tmp_path, "ascmhl,csv,pdf",
+        ["--report-dir", str(tmp_path / "dest" / "delivery" / "reports")])
+    text = verify.find_manifests(destination)[0].read_text(encoding="utf-8")
+    assert "<pattern>delivery/reports</pattern>" in text
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert all(v.ok for v in report.directories), \
+        [v.describe() for v in report.directories]
+
+
+def test_excluding_a_report_directory_does_not_excuse_media_beside_it(
+    tmp_path: Path
+):
+    """The ancestor match is scoped to what the manifest recorded. A file that
+    arrives anywhere else is still reported as unlisted, while the recorded
+    report folder is not."""
+    destination = _cli_offload(
+        tmp_path, "ascmhl,csv",
+        ["--report-dir", str(tmp_path / "dest" / "delivery" / "reports")])
+    (destination / "Clips" / "A001_C002.mov").write_bytes(b"not in the manifest")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert [p.name for p in report.unlisted] == ["A001_C002.mov"]
+
+
+def test_reports_sent_outside_the_copy_need_no_pattern(tmp_path: Path):
+    destination = _cli_offload(tmp_path, "ascmhl,csv",
+                               ["--report-dir", str(tmp_path / "elsewhere")])
+    text = verify.find_manifests(destination)[0].read_text(encoding="utf-8")
+
+    assert "elsewhere" not in text
+    assert verify.verify_manifest(verify.find_manifests(destination)[0]).passed
+
+
+def test_paperwork_beside_a_manifest_that_never_recorded_it_is_tolerated(
+    tmp_path: Path
+):
+    """A history written before the writer recorded its own report folder. The
+    files are still reported as unlisted, that much was always true, but they
+    are not counted as a change to a directory the manifest never covered."""
+    job, destination = _offload(tmp_path, dict(PLACEHOLDER_FILES))
+    ascmhl.write_manifest(job, destination, when=WHEN,
+                          ignore_patterns=[ascmhl.ASCMHL_DIRNAME])
+    reports = destination / "A002R2EC_Reports"
+    reports.mkdir()
+    (reports / "JobReport.pdf").write_bytes(b"%PDF-1.4 paperwork\n")
+    (reports / "thumbs").mkdir()
+    (reports / "thumbs" / "A002C006.jpg").write_bytes(b"jpeg")
+
+    report = verify.verify_manifest(verify.find_manifests(destination)[0])
+    assert report.passed, report.summary()
+    assert any(p.name == "JobReport.pdf" for p in report.unlisted)
 
 
 # --------------------------------------------------------------- reference
