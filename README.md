@@ -189,7 +189,7 @@ which is why it is opt-in. See
 - **PDF** — the parity target. Header summary, one banded row per clip with a
   four-frame contact sheet and metadata, then a full source/destination listing
   with per-file verdicts.
-- **CSV** — one row per source/destination pair, with checksums, media
+- **CSV**: one row per source/destination pair, with checksums, media
   metadata, the slate from whichever department wrote it (camera or sound), and
   status. For spreadsheets and ingest scripts.
 - **MHL** — Media Hash List 1.1, paths relative to the file's own directory so
@@ -218,12 +218,12 @@ under a percent of the runtime.
 
 It also improves the contact sheet. Thumbnails for an original ffmpeg cannot
 decode are borrowed from the matching proxy, and the proxy is looked for at the
-destination before the source — so with the proxies already down, that read
+destination before the source, so with the proxies already down, that read
 comes off the destination disk instead of competing with the copy for the card.
 
 **This is ordering only.** The same files are copied either way, and the report
 is sorted back into tree order before it is written, so the paperwork is
-identical whichever way the job ran — a contact sheet that opened with the
+identical whichever way the job ran: a contact sheet that opened with the
 proxy folder and buried the clips would be a worse report bought with a faster
 transfer.
 
@@ -395,7 +395,7 @@ it leaves:
      alt="The preset editor, grouped into Preset, Copying and Reports" width="430">
 
 Both carry a **Copy proxies before the originals** checkbox, on by default. It
-changes only what moves first, never what is copied or how the report reads —
+changes only what moves first, never what is copied or how the report reads:
 see [Proxies first](#proxies-first).
 
 Down the left is the **drive panel**: every mounted volume with a capacity bar

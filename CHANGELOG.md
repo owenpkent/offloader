@@ -27,6 +27,18 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **`.rf64` and `.wave` sound files now get their slate, tracks and
+  timecode.** They were never probed because only `.wav` and `.bwf` were
+  treated as media, although the iXML reader accepts all four.
+- **A `bext` chunk with a long coding history is no longer ignored.** Every
+  field read lives in its fixed first 602 bytes, so a chunk over 4 KB had its
+  recorder, origination time and time reference thrown away.
+- **The CSV's sound columns are appended after `Companion Of`.** They had been
+  inserted mid-row, shifting existing columns for consumers that read by index.
+- **Proxies-first ordering applies to the media profile only.** A generic data
+  transfer keeps tree order, and the option is greyed out under the data
+  profile in Simple mode and the preset editor.
+
 - **A folder marker in a failed run's manifest could never be superseded.** A
   rerun lists the files inside a folder that could not be listed, never the
   folder, so the marker kept failing `verify`. A newer manifest now supersedes
@@ -293,7 +305,7 @@ project uses [semantic versioning][semver].
 
   **Drop frame is a renumbering, not a label.** At `30000/1001` an hour of
   recording is 107,892 elapsed frames, and counting those at a whole 30 reads
-  `00:59:56:12` — about 3.6 seconds an hour behind the clock on the wall, which
+  `00:59:56:12`, about 3.6 seconds an hour behind the clock on the wall, which
   is exactly the drift the 1000/1001 rates have and drop frame exists to hide.
   It hides it by never using the labels `00` and `01` at the top of a minute
   that is not a tenth one, per SMPTE ST 12-1 §5.2.2, so the same hour renders
