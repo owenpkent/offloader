@@ -9,7 +9,7 @@ from ..models import Job
 from ..util import format_file_datetime, format_size, xml_safe
 
 
-class _SafeWriter:
+class SafeWriter:
     """A csv.writer that cannot be killed by a filename.
 
     The underlying stream is UTF-8 with the default strict error handling, so
@@ -93,12 +93,16 @@ def _audio_columns(media) -> list:
     ]
 
 
+#: The heading every report gives the media a timeline job did not supply.
+UNRESOLVED_TITLE = "Unresolved timeline references, NOT supplied by this job"
+
+
 def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     with open(path, "w", newline="", encoding="utf-8") as handle:
-        writer = _SafeWriter(csv.writer(handle, delimiter=delimiter))
+        writer = SafeWriter(csv.writer(handle, delimiter=delimiter))
         writer.writerow([f"# {job.name}"])
         writer.writerow([
             f"# Source: {job.source_root}",
@@ -172,4 +176,13 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                     + [destination.error or "", belongs_to]
                     + extra
                 )
+
+        if job.unresolved:
+            # After the file rows, so a reader that takes row 3 as the header
+            # and stops at the first comment still parses, and labelled so
+            # nobody mistakes the table above for the whole of the cut.
+            writer.writerow([])
+            writer.writerow([f"# {UNRESOLVED_TITLE} ({len(job.unresolved)})"])
+            for line in job.unresolved:
+                writer.writerow([f"# {line}"])
     return path
