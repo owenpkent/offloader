@@ -263,9 +263,12 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   summary grid exactly four rows, so on a card with no picture the `Video
   Files` cell becomes `Audio Files`. `Video Files: 0` is the one number on such
   a page that tells the reader nothing.
-- **Format reads as sound.** `WAVE · 48 kHz · 24-bit · 2 ch` instead of a
-  resolution and frame rate. A clip's audio line is left exactly as the
-  reference renders it, so picture reports still match ShotPut digit for digit.
+- **The format line has no picture in it.** A sound file's line shows its
+  container (for example `WAV`) with no resolution, codec or frame rate, and
+  the audio detail (`LINEAR PCM   48 kHz   24-bit`) sits on the track line. A
+  clip's audio line is left exactly as the reference renders it, so picture
+  reports still match ShotPut digit for digit. See
+  [`docs/report-layout.md`](docs/report-layout.md).
 - **The slate comes off the iXML.** Scene, take, sound roll, the mixer's note,
   the circled-take flag and what each track was are read straight out of the
   `iXML` chunk, which ffprobe does not surface at all. The report reads
