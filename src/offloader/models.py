@@ -48,8 +48,10 @@ class VerificationMode(str, Enum):
     #: Hash the source while reading and hash the bytes as they are written.
     #: Catches corruption in transit but trusts the destination's own cache.
     SOURCE_ONLY = "source-only"
-    #: Re-open each destination file and hash it off the platter after the
-    #: copy completes. Slower, and the only mode that proves what's on disk.
+    #: Re-open each destination file and hash it again, with the page cache
+    #: evicted, after the copy completes. Slower, and the only mode that reads
+    #: the destination back (see docs/data-safety.md for what that cannot prove
+    #: past a drive or controller cache).
     FULL = "full"
 
     @property
@@ -276,12 +278,20 @@ class FileEntry:
 
 @dataclass
 class ScanProblem:
-    """A directory under the source that the scan could not list."""
+    """A directory under the source whose files the scan did not reach.
+
+    Either it could not be listed, or it is a symlink or junction that was
+    deliberately not entered (`link`). Both leave files out of the job, so
+    both fail it and both get an unhashed manifest entry.
+    """
 
     path: Path
     error: str
+    link: bool = False
 
     def describe(self) -> str:
+        if self.link:
+            return f"{self.path} is a symbolic link or junction and was not followed"
         return f"could not list {self.path}: {self.error}"
 
 
@@ -495,7 +505,12 @@ class Job:
         if self.unresolved:
             return "Incomplete"
         if self.verification is VerificationMode.NONE:
-            return "Copied"
+            # Nothing was checked, so "Copied" has to mean something was
+            # actually copied. No files, or every file skipped on size alone,
+            # is incomplete here exactly as it is in the verified modes.
+            if any(f.status is FileStatus.COPIED for f in self.files):
+                return "Copied"
+            return "Incomplete"
         if all(f.status is FileStatus.VERIFIED for f in self.files) and self.files:
             return "Verified"
         return "Incomplete"

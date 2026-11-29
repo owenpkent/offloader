@@ -99,3 +99,53 @@ def test_unreadable_history_is_treated_as_empty(tmp_path: Path):
     path = tmp_path / "history.json"
     path.write_text("<<<not json", encoding="utf-8")
     assert history.History(path).entries == []
+
+
+def test_an_empty_listing_never_matches_a_prior_offload(tmp_path: Path,
+                                                        log: history.History):
+    """Every empty card used to share one digest. Now an empty listing has no
+    fingerprint, and `find` refuses to match one, even a stored empty one and
+    the legacy digest of nothing."""
+    import hashlib
+
+    blank = tmp_path / "blank"
+    blank.mkdir()
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "a.mov").write_bytes(b"x")
+    job = _offload(source, tmp_path, "earlier")
+
+    empty = history.fingerprint([], blank)
+    assert empty == "" == history.legacy_fingerprint([], blank)
+    log.record(job, empty)
+    log.record(job, hashlib.sha1(b"").hexdigest())
+    assert log.find(empty, history.legacy_fingerprint([], blank)) == []
+
+
+def test_entries_saved_with_the_legacy_fingerprint_still_match(
+        source_tree: Path, tmp_path: Path, log: history.History):
+    import hashlib
+
+    paths = engine.scan(source_tree)
+    listing = sorted(f"{p.relative_to(source_tree).as_posix()}:{p.stat().st_size}"
+                     for p in paths)
+    legacy = hashlib.sha1("".join(f"{i}\n" for i in listing).encode()).hexdigest()
+    assert history.legacy_fingerprint(paths, source_tree) == legacy
+    assert history.fingerprint(paths, source_tree) != legacy
+
+    log.record(_offload(source_tree, tmp_path, "old"), legacy)
+    current = history.fingerprint(paths, source_tree)
+    assert log.find(current) == []
+    assert [e.job_name for e in log.find(current, legacy)] == ["old"]
+
+
+def test_a_job_whose_reports_failed_still_counts_as_a_prior_offload(
+        source_tree: Path, tmp_path: Path, log: history.History):
+    """The copies verified; only the paperwork failed. Status reads
+    "Verified, reports failed", which used to be ignored by `find`."""
+    job = _offload(source_tree, tmp_path, "paperwork-failed")
+    job.report_failures.append("JobReport.pdf: disk full")
+    assert job.final_status == "Verified, reports failed"
+    signature = history.fingerprint(engine.scan(source_tree), source_tree)
+    log.record(job, signature)
+    assert [e.job_name for e in log.find(signature)] == ["paperwork-failed"]
