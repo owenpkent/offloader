@@ -39,6 +39,28 @@ own source. The check lives in the engine, not the interface, so the CLI, the
 GUI and library callers all get it — previously only the GUI checked, and the
 CLI had nothing.
 
+Comparing resolved paths is not enough on its own. POSIX `realpath` keeps the
+case a path was typed in, so on APFS or exFAT `--source /Volumes/A001 --dest
+/Volumes/a001` passed both checks; each staging file was written beside its
+clip, and promotion replaced the clip with its own copy. Everything read
+Verified and nothing existed off the card. A bind mount or a substituted drive
+hides an alias from `realpath` on any platform. So destinations are also
+compared with the source, and with each other, by identity (device and file
+id): a destination that is the source, a destination with the source among its
+existing ancestors, and two destinations that are one folder are all refused.
+A destination that does not exist yet is judged by its nearest existing
+ancestors.
+
+A safe destination root can still hold a folder that leads back into the
+source: `dst/Clips` as a junction or symlink to `src/Clips`. Before anything is
+staged or created in a folder, the copy checks that folder, by resolved path
+and by identity along its existing ancestors, and refuses one that is or is
+inside the source. A refused file fails at every destination with the reason,
+so the job reads Failed, and nothing is created for it. `_copy_fanout`'s own
+check now compares the staging path *and* the final name it will be promoted
+to, by resolved path and by identity. Filesystems that report a file id of 0
+are judged by resolved path alone.
+
 ### 2. A failed copy destroyed the good copy it was replacing
 
 Re-running an offload over an existing archive, with the card failing partway:

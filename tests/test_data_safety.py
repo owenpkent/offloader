@@ -12,6 +12,9 @@ while producing it, belongs here.
 from __future__ import annotations
 
 import builtins
+import os
+import platform
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,7 @@ from offloader import engine, integrity, retry
 from offloader.models import FileStatus, VerificationMode
 
 PAYLOAD = b"IRREPLACEABLE FOOTAGE " * 5000
+WINDOWS = platform.system() == "Windows"
 
 
 def _options(tmp_path: Path, **overrides) -> engine.OffloadOptions:
@@ -84,6 +88,177 @@ def test_copy_fanout_refuses_to_write_over_its_own_source(tmp_path: Path):
     source = card / "A001_C001.mov"
     with pytest.raises(engine.UnsafeDestination, match="it is the source"):
         engine._copy_fanout(source, [source], "xxh3-64", lambda n: None)
+    assert source.read_bytes() == PAYLOAD
+
+
+def _link_directory(link: Path, target: Path) -> None:
+    """A directory junction on Windows, which needs no admin rights, and a
+    symlink elsewhere. Skips the test when neither can be made."""
+    if WINDOWS:
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            pytest.skip(f"could not create a junction: {made.stderr.strip()}")
+        return
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"could not create a symlink: {exc}")
+
+
+def _case_insensitive(directory: Path) -> bool:
+    probe = directory / "case-probe"
+    probe.write_bytes(b"")
+    try:
+        return (directory / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def _resolve_as_typed(monkeypatch) -> None:
+    """Make path resolution keep the typed case and see through nothing.
+
+    That is what POSIX `realpath` does on a case-insensitive volume
+    (`/Volumes/a001` stays `/Volumes/a001` though the folder is `A001`), and
+    what every platform's does across a bind mount or a substituted drive.
+    It lets the identity checks be proven on a machine whose own resolve
+    happens to normalize case.
+    """
+    monkeypatch.setattr(os.path, "realpath",
+                        lambda path, *args, **kwargs: os.path.abspath(path))
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    info = os.stat(path)
+    return info.st_dev, info.st_ino
+
+
+def _partials_under(root: Path) -> list[Path]:
+    return [p for p in root.rglob("*") if p.name.endswith(engine.PARTIAL_SUFFIX)]
+
+
+@pytest.mark.parametrize("relative", ["CARD", "CARD/backup"])
+def test_a_case_variant_of_the_source_is_refused_as_a_destination(
+        tmp_path: Path, relative):
+    """`--source /Volumes/A001 --dest /Volumes/a001` on APFS: resolve kept
+    the typed case, so the equality checks passed, each staging file was
+    written beside its clip and the existing-file check, finding identical
+    content, replaced the clip with its own copy. Everything read Verified
+    and nothing existed off the card.
+
+    Runs wherever the temporary filesystem is case-insensitive. On Windows it
+    passed before the identity checks too, since `resolve` there returns the
+    on-disk case and `WindowsPath` compares case-insensitively; the test
+    below proves the identity check itself on any platform."""
+    card = _card(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("the temporary filesystem is case-sensitive")
+    clip = card / "A001_C001.mov"
+    before = _identity(clip)
+
+    with pytest.raises(engine.UnsafeDestination, match="source"):
+        engine.run(card, _options(tmp_path, destinations=[tmp_path / relative]))
+
+    assert clip.read_bytes() == PAYLOAD
+    assert _identity(clip) == before
+    assert _partials_under(card) == []
+
+
+@pytest.mark.parametrize("below", ["", "backup"])
+def test_an_alias_of_the_source_that_resolve_cannot_see_is_refused(
+        tmp_path: Path, monkeypatch, below):
+    """The same failure as the case-variant destination, by the same route:
+    a path to the source that `resolve` does not map back to it. Here it is
+    a link with resolution made blind to it, as it is to a bind mount or a
+    substituted drive, which reproduces the bug on a case-insensitive Windows
+    machine too."""
+    card = _card(tmp_path)
+    clip = card / "A001_C001.mov"
+    before = _identity(clip)
+    _link_directory(tmp_path / "alias", card)
+    destination = tmp_path / "alias" / below if below else tmp_path / "alias"
+    _resolve_as_typed(monkeypatch)
+
+    with pytest.raises(engine.UnsafeDestination, match="source"):
+        engine.run(card, _options(tmp_path, destinations=[destination]))
+
+    monkeypatch.undo()
+    assert clip.read_bytes() == PAYLOAD
+    assert _identity(clip) == before
+    assert _partials_under(card) == []
+
+
+def test_two_destinations_that_are_one_folder_by_identity_are_refused(
+        tmp_path: Path, monkeypatch):
+    """A bind mount or a substituted drive is one folder under two paths that
+    no resolve can see through. Both copies would be one file."""
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    _link_directory(tmp_path / "alias", dest)
+    _resolve_as_typed(monkeypatch)
+    with pytest.raises(engine.UnsafeDestination, match="same directory"):
+        engine.assert_safe_destinations(card, [dest, tmp_path / "alias"])
+    # Not yet existing below a shared folder: judged by that folder.
+    with pytest.raises(engine.UnsafeDestination, match="same directory"):
+        engine.assert_safe_destinations(
+            card, [dest / "A001", tmp_path / "alias" / "A001"])
+
+
+def test_two_destinations_that_are_one_folder_through_a_link_are_refused(
+        tmp_path: Path):
+    card = _card(tmp_path)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    _link_directory(tmp_path / "alias", dest)
+    with pytest.raises(engine.UnsafeDestination, match="same directory"):
+        engine.run(card, _options(tmp_path, destinations=[dest, tmp_path / "alias"]))
+    assert list(dest.iterdir()) == []
+
+
+@pytest.mark.parametrize("verification", list(VerificationMode))
+@pytest.mark.parametrize("skip_existing", [False, True])
+def test_a_destination_folder_linked_into_the_source_is_never_written(
+        tmp_path: Path, verification, skip_existing):
+    """The destination root is fine, but `dst/Clips` is a junction (or
+    symlink) to `src/Clips`. The staging file was written inside the source
+    folder and then replaced the clip it was a copy of."""
+    card = tmp_path / "card"
+    (card / "Clips").mkdir(parents=True)
+    clip = card / "Clips" / "A001_C001.mov"
+    clip.write_bytes(PAYLOAD)
+    before = _identity(clip)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    _link_directory(dest / "Clips", card / "Clips")
+
+    job = engine.run(card, _options(tmp_path, verification=verification,
+                                    skip_existing=skip_existing))
+
+    assert clip.read_bytes() == PAYLOAD
+    assert _identity(clip) == before
+    assert _partials_under(card) == []
+    assert job.final_status == "Failed"
+    (entry,) = job.files
+    assert entry.status is FileStatus.FAILED
+    assert "source" in entry.destinations[0].error
+
+
+def test_copy_fanout_refuses_a_staging_file_promoted_over_its_source(
+        tmp_path: Path, monkeypatch):
+    """The last line of defence compared only the staging path with the
+    source, by resolved path. The final name is what promotion replaces, and
+    a resolve that keeps the typed case misses the alias altogether."""
+    card = _card(tmp_path)
+    if not _case_insensitive(tmp_path):
+        pytest.skip("the temporary filesystem is case-sensitive")
+    source = card / "A001_C001.mov"
+    staging = tmp_path / "CARD" / ("A001_C001.mov" + engine.PARTIAL_SUFFIX)
+    _resolve_as_typed(monkeypatch)
+    with pytest.raises(engine.UnsafeDestination, match="it is the source"):
+        engine._copy_fanout(source, [staging], "xxh3-64", lambda n: None)
+    monkeypatch.undo()
+    assert not staging.exists()
     assert source.read_bytes() == PAYLOAD
 
 

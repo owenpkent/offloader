@@ -91,9 +91,20 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
 
     Enforced here rather than in the interface so the CLI, the GUI and any
     library caller are all covered.
+
+    Resolved paths are compared first, and then the directories themselves.
+    `resolve` keeps the case the path was typed in on POSIX, so on a
+    case-insensitive volume (APFS, exFAT) `/Volumes/a001` resolves to a
+    different path from `/Volumes/A001` while naming the same folder, and a
+    junction or mount can alias a folder in ways a path never shows. A
+    destination that does not exist yet is judged by the ancestors that do.
     """
     source = Path(source_root).resolve()
+    source_id = _identity(source_root)
     seen: dict[Path, Path] = {}
+    #: Destination -> (identity of its nearest existing directory, the part
+    #: of it below that directory), for comparing destinations by identity.
+    placed: list[tuple[Path, tuple[int, int], str]] = []
 
     for destination in destinations:
         resolved = Path(destination).resolve()
@@ -114,6 +125,120 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
                 "directory"
             )
         seen[resolved] = Path(destination)
+
+        chain = _existing_chain(Path(destination))
+        if source_id is not None:
+            for position, (_, identity) in enumerate(chain):
+                if identity != source_id:
+                    continue
+                if position == 0 and chain[0][0] == Path(destination).absolute():
+                    raise UnsafeDestination(
+                        f"destination {destination} is the source {source_root} "
+                        "itself under another name; copying a card onto "
+                        "itself would destroy it"
+                    )
+                raise UnsafeDestination(
+                    f"destination {destination} is inside the source "
+                    f"{source_root}, reached under another name; choose a "
+                    "destination outside it"
+                )
+        if chain:
+            nearest, identity = chain[0]
+            below = Path(destination).absolute().relative_to(nearest)
+            # Casefolded: a part that does not exist yet will be created on
+            # the same volume as `nearest`, which may not tell case apart.
+            # Refusing two names that differ only in case is the safe side.
+            tail = _collision_key(below)
+            for other, other_id, other_tail in placed:
+                if other_id == identity and other_tail == tail:
+                    raise UnsafeDestination(
+                        f"destinations {other} and {destination} are the same "
+                        "directory"
+                    )
+            placed.append((Path(destination), identity, tail))
+
+
+def _identity(path: Path) -> tuple[int, int] | None:
+    """(device, file id) of what is at `path`, or None when unknown.
+
+    None when nothing is there, and also when the filesystem reports a file
+    id of 0: some network filesystems do that for everything, and treating
+    every folder on them as the same folder would refuse every offload.
+    """
+    try:
+        info = os.stat(longpath.extended(path))
+    except (OSError, ValueError):
+        return None
+    if not info.st_ino:
+        return None
+    return (info.st_dev, info.st_ino)
+
+
+def _existing_chain(path: Path) -> list[tuple[Path, tuple[int, int]]]:
+    """`path` and each of its ancestors that exists, nearest first, with
+    their identities.
+
+    Lexical ancestors of the absolute path, `..` and all, so a link part-way
+    up is examined as itself and as whatever it points at, via `stat`.
+    """
+    absolute = Path(path).absolute()
+    chain: list[tuple[Path, tuple[int, int]]] = []
+    for candidate in (absolute, *absolute.parents):
+        identity = _identity(candidate)
+        if identity is not None:
+            chain.append((candidate, identity))
+    return chain
+
+
+def _real_path(path: Path) -> Path:
+    """`path` with every link resolved, compared in its ordinary form.
+
+    Resolved through the extended form so a name Win32 would rewrite is
+    resolved as itself, then shortened again so that two paths are compared
+    in the same form whichever of them needed the prefix.
+    """
+    return Path(longpath.shorten_for_display(
+        os.path.realpath(longpath.extended(path))))
+
+
+class _SourceGuard:
+    """Refuses, per target directory, any write into the source tree.
+
+    `assert_safe_destinations` judges each destination *root*. A folder
+    beneath an otherwise safe root can still lead back into the source: a
+    `dst/Clips` that is a junction or symlink to `src/Clips` puts every
+    staging file beside the clip it is a copy of, and promotion then replaces
+    the clip with its own copy. Everything reads Verified and nothing exists
+    off the card. So each directory a copy is about to be staged in is
+    checked, by resolved path and by identity along its existing ancestors,
+    before anything is created in it. Verdicts are cached per directory,
+    since a card's files share a handful of folders.
+    """
+
+    def __init__(self, source_root: Path) -> None:
+        self._root = Path(source_root)
+        self._real = _real_path(source_root)
+        self._identity = _identity(source_root)
+        self._verdicts: dict[Path, str | None] = {}
+
+    def refusal(self, directory: Path) -> str | None:
+        """Why nothing may be written in `directory`, or None."""
+        directory = Path(directory)
+        if directory in self._verdicts:
+            return self._verdicts[directory]
+        verdict: str | None = None
+        real = _real_path(directory)
+        if real == self._real or self._real in real.parents:
+            verdict = (f"refusing to write in {directory}: it leads into the "
+                       f"source {self._root} (it resolves to {real})")
+        elif self._identity is not None:
+            for candidate, identity in _existing_chain(directory):
+                if identity == self._identity:
+                    verdict = (f"refusing to write in {directory}: {candidate} "
+                               f"is the source {self._root} under another name")
+                    break
+        self._verdicts[directory] = verdict
+        return verdict
 
 
 def _collision_key(path: Path) -> str:
@@ -824,6 +949,8 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
     src_hasher = new_hasher(algorithm)
     dst_hashers = [new_hasher(algorithm) for _ in targets]
 
+    real_source = Path(longpath.extended(source)).resolve()
+    source_id = _identity(source)
     for target in targets:
         # Last line of defence: opening a target with "wb" truncates it, so a
         # target that *is* the source would destroy the original before a byte
@@ -831,10 +958,20 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
         # before now; refuse anyway rather than trust that it did.
         # Resolved in extended form, so a name Win32 would rewrite is compared
         # as itself and not as whatever its trimmed namesake resolves to.
-        if (Path(longpath.extended(target)).resolve()
-                == Path(longpath.extended(source)).resolve()):
-            raise UnsafeDestination(
-                f"refusing to write {target}: it is the source file")
+        # The final name the staging file will be promoted to is checked as
+        # well: promoting over the source replaces it as surely as truncating
+        # it does. Identity is compared too, because a resolved path keeps the
+        # typed case on POSIX and so misses a case-insensitive alias.
+        candidates = [target]
+        if target.name.endswith(PARTIAL_SUFFIX):
+            candidates.append(
+                target.with_name(target.name[:-len(PARTIAL_SUFFIX)]))
+        for candidate in candidates:
+            if (Path(longpath.extended(candidate)).resolve() == real_source
+                    or (source_id is not None
+                        and _identity(candidate) == source_id)):
+                raise UnsafeDestination(
+                    f"refusing to write {target}: it is the source file")
         longpath.makedirs(target.parent)
 
     chunks: queue.Queue = queue.Queue(maxsize=READ_AHEAD)
@@ -1251,6 +1388,12 @@ def run(source_root: Path, options: OffloadOptions,
     # pays the failed extraction, the remaining clips skip it.
     thumb_memo = thumbs.DecoderMemo()
 
+    # A card is one tree, and nothing may be written anywhere in it. A
+    # selection's source is a label (often a timeline file), and its search
+    # roots may legitimately hold the destination, so it relies on
+    # `assert_selection_is_safe` and on `_copy_fanout`'s own check instead.
+    guard = _SourceGuard(source_root) if options.selection is None else None
+
     for index, source in enumerate(transfer):
         # Between files is the cheapest place to honour a pause or cancel.
         if control is not None:
@@ -1306,6 +1449,28 @@ def run(source_root: Path, options: OffloadOptions,
         emit(ProgressEvent(index, len(files), source.name, "copy",
                            0, stat.st_size,
                            counters.job_bytes_done, counters.job_bytes_total))
+
+        # Before the skip check as well as the copy: a destination file that
+        # is really the source matches it on size, and would be reported as
+        # present at the destination.
+        refusals = ([guard.refusal(target.parent) for target in targets]
+                    if guard is not None else [])
+        if any(refusals):
+            # The whole file, not just the refused destination: the fan-out
+            # writes every destination in one pass, and the job is a
+            # misconfiguration that reads Failed either way. Nothing has been
+            # created, so there is nothing to clean up.
+            refused = next(reason for reason in refusals if reason)
+            counters.errors.append(f"{source}: {refused}")
+            for root, target, reason in zip(dest_roots, targets, refusals,
+                                            strict=True):
+                entry.destinations.append(Destination(
+                    root=root, path=target, status=FileStatus.FAILED,
+                    error=reason or ("not copied, because another destination "
+                                     f"for this file was refused: {refused}")))
+            counters.job_bytes_done += stat.st_size
+            job.files.append(entry)
+            continue
 
         if options.skip_existing and all(
             _size_or_none(t) == stat.st_size for t in targets

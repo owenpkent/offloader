@@ -27,6 +27,14 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **The source could become its own "verified" copy.** A destination that
+  named the source in another case on a case-insensitive volume
+  (`/Volumes/a001` for `/Volumes/A001`), or a destination folder that was a
+  junction or symlink into the source, put each staging file beside its clip
+  and then replaced the clip with its own copy, and the job read Verified.
+  Destinations are now compared with the source and with each other by
+  identity as well as by resolved path, and every folder a copy is staged in
+  is checked before anything is written there; a file refused this way fails.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported
