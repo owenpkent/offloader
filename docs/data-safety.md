@@ -350,7 +350,16 @@ any generation lists is judged by the latest generation that lists it:
   retry that listed the folder's files answers it only while every one of
   those records still agrees with the latest record of its path, so content
   that later replaced one of them puts the marker back. All of this holds
-  between a history and a classic manifest too.
+  between a history and a classic manifest too: a classic folder marker is
+  answered by a generation of the same job only while that generation's own
+  listing of the folder still stands whole, not because some file under the
+  folder happens to match.
+- For this a report keeps, per path, one earlier record for each distinct
+  job and source that agrees with the latest record: the one with the latest
+  recorded time, so a generation with a later number and an earlier date
+  (two hosts whose clocks disagree) does not hide a repair that is properly
+  dated. A path listed by twelve differently named jobs carries eleven such
+  records; listed twelve times by one job, none.
 - Failures with no size or date are kept apart by job: two jobs cancelled at
   the same path are two failures, and each is answered only by its own job.
 - A path whose latest record has a hash is checked against it, missing,

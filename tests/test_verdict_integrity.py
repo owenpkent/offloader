@@ -1509,7 +1509,12 @@ def test_reading_a_history_keeps_no_generations_whole_list(tmp_path, monkeypatch
     monkeypatch.setattr(verify, "_ascmhl_entries", tracking)
     newest = _only_history(dest)
     own = list(verify._entries(newest))
-    assert verify._earlier_generation_entries(newest, own) == ([], {})
+    history = verify._earlier_generation_entries(newest, own)
+    assert (history.entries, history.witnesses) == ([], {})
+    # Twelve generations of one job listing the same folders: one pair of
+    # folder sets, shared.
+    assert len(history.listings) == 12
+    assert len({id(pair[0]) for pair in history.listings.values()}) == 1
     # The newest generation's own list is the caller's. Nothing of the
     # generations already read is still held when the next one is opened.
     assert len(alive) == 12
@@ -1601,6 +1606,94 @@ def test_a_history_retry_still_answers_a_classic_folder_marker_after_another_job
     assert all(r.passed for r in reports), [r.summary() for r in reports]
     (verdict,) = _report_for(reports, first).superseded
     assert (verdict.path.name, verdict.superseded_by.name) == ("Alias", retry.name)
+
+
+def test_differently_named_jobs_leave_one_witness_each_per_path(tmp_path):
+    """What a report keeps of a healthy history: for each path, one earlier
+    record per distinct job and source, and no more however often a job
+    recurs. Twelve jobs listing forty files is eleven witnesses a path."""
+    card = _card(tmp_path, {f"Clips/C{n:03d}.mov": os.urandom(64)
+                            for n in range(40)})
+    dest = tmp_path / "dst"
+    for hour in range(12):
+        for _again in range(2):      # each job twice: no extra witness
+            ascmhl.write_manifest(
+                engine.run(card, _options(dest, algorithm="xxh64",
+                                          job_name=f"Job{hour:02d}")),
+                dest, when=_at(hour))
+
+    report = verify.verify_manifest(_only_history(dest))
+    assert report.passed, report.summary()
+    assert len(report.verdicts) == 40
+    assert {len(v.agreed_by) for v in report.verdicts} == {11}
+    assert {len({w.job for w in v.agreed_by}) for v in report.verdicts} == {11}
+
+
+def test_a_retry_dated_before_a_later_generation_still_answers(tmp_path):
+    """A classic cancellation at 12:00, an ASC MHL retry at 13:00, then the
+    same job listing the same files in a generation dated 11:00, as happens
+    when two hosts' clocks disagree. The 11:00 generation is the latest by
+    number and cannot answer a 12:00 failure; keeping only it lost the 13:00
+    record that can."""
+    card, dest, cancelled = _cancelled_before_c002(tmp_path)
+    first = _stamp(write_mhl(cancelled, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(12))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(13))
+    assert all(r.passed for r in verify.verify_tree(dest))
+
+    ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    reports = verify.verify_tree(dest)
+    assert all(r.passed for r in reports), [r.summary() for r in reports]
+    (verdict,) = _report_for(reports, first).superseded
+    assert (verdict.path.name, verdict.superseded_by.name) == (
+        "C002.mov", retry.name)
+
+
+def test_a_classic_folder_marker_stands_once_one_of_the_retrys_files_is_replaced(
+        tmp_path, monkeypatch):
+    """A classic manifest could only mark `Alias`, and an ASC MHL retry of
+    the job lists the two clips in it. Later content replaces one of them.
+    The other still matches the retry, and that one match credited the retry
+    with the whole folder."""
+    card = _card(tmp_path, {"Clips/C001.mov": os.urandom(3000),
+                            "Alias/C002.mov": os.urandom(2000),
+                            "Alias/C003.mov": os.urandom(2100)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _skipping_alias(patch)
+        skipped = engine.run(card, _options(dest, algorithm="xxh64"))
+    first = _stamp(write_mhl(skipped, dest / "A001_Reports" / "JobReport.mhl"),
+                   _at(10))
+    retry = ascmhl.write_manifest(
+        engine.run(card, _options(dest, algorithm="xxh64")), dest, when=_at(11))
+    before = verify.verify_tree(dest)
+    assert all(r.passed for r in before), [r.summary() for r in before]
+    assert [v.superseded_by.name for v in _report_for(before, first).superseded] == [
+        retry.name]
+
+    other = _card(tmp_path, {"Alias/C003.mov": os.urandom(2600)}, name="B001")
+    third = ascmhl.write_manifest(
+        engine.run(other, _options(dest, algorithm="xxh64",
+                                   replace_existing=True)),
+        dest, when=_at(12))
+    # As another tool would record a replaced file: a hash in good standing.
+    namespace = f"{{{ascmhl.NAMESPACE}}}"
+    tree = ET.parse(third)
+    (replaced,) = [node for node in tree.getroot().iter(f"{namespace}xxh64")
+                   if node.get("action") == "failed"]
+    replaced.set("action", "original")
+    tree.write(third, encoding="utf-8", xml_declaration=True)
+
+    reports = verify.verify_tree(dest)
+    history = _report_for(reports, third)
+    # Every file matches. (The edit above leaves that generation's directory
+    # hashes stale, which is beside the point here.)
+    assert not history.failures, history.summary()
+    classic = _report_for(reports, first)
+    assert [v.path.name for v in classic.failures] == ["Alias"]
+    assert not classic.superseded
 
 
 def test_a_classic_rerun_answers_a_never_reached_file_in_a_history(tmp_path):
