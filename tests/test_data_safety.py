@@ -81,6 +81,47 @@ def test_refuses_two_destinations_that_are_the_same_directory(tmp_path: Path):
             tmp_path, destinations=[tmp_path / "dest", tmp_path / "sub" / ".." / "dest"]))
 
 
+def test_a_sibling_destination_spelled_with_dotdot_is_copied(tmp_path: Path):
+    """`card/../backup` is the folder `backup` beside the card, not a folder
+    inside it."""
+    card = _card(tmp_path)
+    destination = card / ".." / "backup"
+    job = engine.run(card, _options(tmp_path, destinations=[destination]))
+    assert job.final_status == "Verified"
+    assert (tmp_path / "backup" / "A001_C001.mov").read_bytes() == PAYLOAD
+    assert (card / "A001_C001.mov").read_bytes() == PAYLOAD
+    assert not (card / "backup").exists()
+
+
+def test_a_sibling_destination_spelled_with_dotdot_passes_the_cli(
+        tmp_path: Path):
+    from offloader import cli
+
+    card = _card(tmp_path)
+    assert cli.main(["offload", "--source", str(card), "--dest",
+                     str(card / ".." / "backup"), "--no-probe", "--quiet",
+                     "--retries", "1"]) == 0
+    assert (tmp_path / "backup" / "A001_C001.mov").read_bytes() == PAYLOAD
+
+
+@pytest.mark.parametrize("spelling, message", [
+    (("card", "..", "card"), "source"),
+    (("card", "sub", ".."), "source"),
+    (("backup", "..", "card", "inner"), "inside the source"),
+])
+def test_the_source_spelled_with_dotdot_is_still_refused(
+        tmp_path: Path, spelling, message):
+    card = _card(tmp_path)
+    (card / "sub").mkdir()
+    (tmp_path / "backup").mkdir()
+    destination = tmp_path.joinpath(*spelling)
+    with pytest.raises(engine.UnsafeDestination, match=message):
+        engine.run(card, _options(tmp_path, destinations=[destination]))
+    assert (card / "A001_C001.mov").read_bytes() == PAYLOAD
+    assert _partials_under(card) == []
+    assert not (card / "inner").exists()
+
+
 def test_copy_fanout_refuses_to_write_over_its_own_source(tmp_path: Path):
     """Belt and braces beneath the destination check, since this is the exact
     operation that loses the data."""

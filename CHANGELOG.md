@@ -35,11 +35,17 @@ project uses [semantic versioning][semver].
   Destinations are now compared with the source and with each other by
   identity as well as by resolved path, and every folder a copy is staged in
   is checked before anything is written there; a file refused this way fails.
+  The ancestors are taken from the effective path, so a sibling destination
+  spelled `card/../backup` is still accepted while the source spelled with
+  `..` is still refused.
 - **A leftover staging file could be certified and then destroyed.** A
   source file named `*.offloader-partial` (a leftover on a re-offloaded
   shuttle drive) was copied under that name, where a later file's staging
   copy could truncate or delete it after it was reported Verified. Such files
-  are no longer copied; each is named in a job warning.
+  are no longer copied; each one found by a scan is named in a job warning.
+  A timeline selection entry whose source or requested name carries the
+  suffix fails at every destination with a reason instead of being skipped,
+  so the job cannot read Verified with a chosen file missing.
 - **A job name could put reports outside the destination.** `--name`, the
   app's job name and the volume label were joined onto each destination as
   `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere

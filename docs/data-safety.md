@@ -49,7 +49,10 @@ compared with the source, and with each other, by identity (device and file
 id): a destination that is the source, a destination with the source among its
 existing ancestors, and two destinations that are one folder are all refused.
 A destination that does not exist yet is judged by its nearest existing
-ancestors.
+ancestors. Those ancestors are taken from the effective path, with links and
+`..` parts resolved, not from the spelling: `card/../backup` is the sibling
+folder `backup` and is copied to, while `card/../card` and
+`backup/../card/inner` still resolve into the source and are refused.
 
 A safe destination root can still hold a folder that leads back into the
 source: `dst/Clips` as a junction or symlink to `src/Clips`. Before anything is
@@ -91,12 +94,17 @@ in `.offloader-partial` (compared case-insensitively) is never copied. It is a
 leftover from an interrupted offload, typically on a shuttle drive being
 offloaded again. It used to be copied like any other file, under a final name
 that a later file's staging name could equal; that file was then truncated or
-deleted after being reported Verified. Each one is named in a job warning
-saying it was not copied. It does not fail the job and has no manifest entry:
-it is not card content, and an unhashed entry could never be answered by a
-rerun. The rule is applied in the scan, so the copy, `report` and the app's
-duplicate-card check all see the same file list, and to a timeline selection,
-by source name and by final name.
+deleted after being reported Verified. Each one found by the scan is named in
+a job warning saying it was not copied. It does not fail the job and has no
+manifest entry: it is not card content, and an unhashed entry could never be
+answered by a rerun. The scan applies the rule, so the copy, `report` and the
+app's duplicate-card check all see the same file list.
+
+A timeline selection is different, because every entry in it was chosen. One
+whose source name or requested final name carries the suffix is never copied
+and never skipped silently: it stays in the job as a file that failed at every
+destination, with the reason, so the job reads Failed, the CLI exits 1, and
+the manifest lists it. The rest of the selection is still copied and verified.
 
 A file already sitting at a staging name at a destination is treated as this
 tool's own leftover from a run that was killed mid-copy, and the next copy of

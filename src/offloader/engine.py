@@ -145,12 +145,13 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
             )
         seen[resolved] = Path(destination)
 
+        effective = _real_path(Path(destination))
         chain = _existing_chain(Path(destination))
         if source_id is not None:
             for position, (_, identity) in enumerate(chain):
                 if identity != source_id:
                     continue
-                if position == 0 and chain[0][0] == Path(destination).absolute():
+                if position == 0 and chain[0][0] == effective:
                     raise UnsafeDestination(
                         f"destination {destination} is the source {source_root} "
                         "itself under another name; copying a card onto "
@@ -163,7 +164,7 @@ def assert_safe_destinations(source_root: Path, destinations: Sequence[Path]) ->
                 )
         if chain:
             nearest, identity = chain[0]
-            below = Path(destination).absolute().relative_to(nearest)
+            below = effective.relative_to(nearest)
             # Casefolded: a part that does not exist yet will be created on
             # the same volume as `nearest`, which may not tell case apart.
             # Refusing two names that differ only in case is the safe side.
@@ -194,15 +195,18 @@ def _identity(path: Path) -> tuple[int, int] | None:
 
 
 def _existing_chain(path: Path) -> list[tuple[Path, tuple[int, int]]]:
-    """`path` and each of its ancestors that exists, nearest first, with
-    their identities.
+    """The effective `path` and each of its ancestors that exists, nearest
+    first, with their identities.
 
-    Lexical ancestors of the absolute path, `..` and all, so a link part-way
-    up is examined as itself and as whatever it points at, via `stat`.
+    The chain is built from `_real_path`, so links and `..` parts are already
+    resolved, including in a tail that does not exist yet. Walking the
+    lexical ancestors instead would take `card/../backup` for a path inside
+    `card`. Identity is compared with `stat`, so a folder reached under
+    another case or an alias is still recognised as itself.
     """
-    absolute = Path(path).absolute()
+    effective = _real_path(path)
     chain: list[tuple[Path, tuple[int, int]]] = []
-    for candidate in (absolute, *absolute.parents):
+    for candidate in (effective, *effective.parents):
         identity = _identity(candidate)
         if identity is not None:
             chain.append((candidate, identity))
