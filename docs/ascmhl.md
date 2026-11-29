@@ -105,6 +105,27 @@ The chain file identifies each manifest by its C4 ID (SMPTE ST 2114): a SHA-512
 digest in base58, prefixed `c4`, always 90 characters. It is also available as a
 file checksum in its own right — `--hash c4`.
 
+The chain is **append-only**. Each generation's entry is written once, when the
+generation is, and pins that manifest's C4 ID as it stood then. Writing the next
+generation keeps every recorded entry exactly as it is and appends only the
+generations that have none. It does not rehash what is on disk and rewrite the
+record, which would hand a manifest that was edited or bit-rotted a fresh,
+matching C4 and let a deleted one vanish from the chain.
+
+Where the chain and the disk disagree, the entry is kept and the job gets a
+warning, which reaches the terminal and the reports:
+
+- a recorded generation's file is missing, or hashes to something other than
+  its recorded C4: the chain no longer matches it;
+- the chain file exists but cannot be read: it is left byte for byte as it was,
+  and the new generation is not recorded in it;
+- the chain file is missing while earlier generations exist: a new chain is
+  written for the generations present, and those earlier ones are attested only
+  from now.
+
+`offloader verify` does not read the chain file yet, so a tampered or missing
+generation is reported at write time only; verification does not check it.
+
 ## Verification
 
 `offloader verify` reads ASC MHL histories as well as classic MHL:

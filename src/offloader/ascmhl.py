@@ -301,20 +301,95 @@ def _indent_and_write(element: ET.Element, path: Path) -> None:
     path.write_bytes((declaration + body + "\n").encode("utf-8"))
 
 
-def write_chain(root: Path) -> Path:
-    """Rewrite the chain file from the manifests present, C4-identifying each."""
+def _read_chain(path: Path) -> list[tuple[str, str, str]] | None:
+    """The chain's recorded (sequencenr, path, c4) entries, in file order.
+
+    None when the file does not parse into that shape. Values are kept as the
+    strings that were written, so they can be written back unchanged.
+    """
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return None
+    if root.tag != f"{{{DIRECTORY_NAMESPACE}}}ascmhldirectory":
+        return None
+    recorded: list[tuple[str, str, str]] = []
+    for node in root:
+        sequence = node.get("sequencenr")
+        name = node.find(f"{{{DIRECTORY_NAMESPACE}}}path")
+        c4 = node.find(f"{{{DIRECTORY_NAMESPACE}}}c4")
+        if (node.tag != f"{{{DIRECTORY_NAMESPACE}}}hashlist" or sequence is None
+                or name is None or not name.text or c4 is None or not c4.text):
+            return None
+        recorded.append((sequence, name.text, c4.text))
+    return recorded
+
+
+def update_chain(root: Path) -> tuple[Path, list[str]]:
+    """Append any generation the chain has not recorded, and say what is off.
+
+    The chain pins each manifest's C4 ID as it stood when it was written, so
+    it is append-only. Rebuilding it from whatever files are present now would
+    hand a manifest that was altered or bit-rotted a fresh, matching C4, and
+    let a deleted one drop out without a trace. Entries already recorded are
+    therefore kept exactly as they are, even when their file is missing or no
+    longer hashes to what was recorded; that is reported instead.
+
+    Returns the chain path and a list of human-readable warnings. A chain
+    file that exists but cannot be read is left untouched.
+    """
     directory = ascmhl_dir(root)
-    chain = ET.Element("ascmhldirectory", {"xmlns": DIRECTORY_NAMESPACE})
-
-    for manifest in existing_manifests(root):
-        sequence = int(_MANIFEST_PATTERN.match(manifest.name).group(1))
-        node = ET.SubElement(chain, "hashlist", {"sequencenr": str(sequence)})
-        ET.SubElement(node, "path").text = manifest.name
-        ET.SubElement(node, "c4").text = c4_of_bytes(manifest.read_bytes())
-
     target = directory / CHAIN_FILENAME
+    manifests = existing_manifests(root)
+    warnings: list[str] = []
+
+    recorded: list[tuple[str, str, str]] = []
+    if target.exists():
+        read = _read_chain(target)
+        if read is None:
+            warnings.append(
+                f"The ASC MHL chain file {target.name} could not be read, so "
+                "it was left as it is and the new generation was not recorded "
+                "in it.")
+            return target, warnings
+        recorded = read
+    elif len(manifests) > 1:
+        warnings.append(
+            f"The ASC MHL chain file {target.name} was missing and has been "
+            "rebuilt; earlier generations are attested only from now.")
+
+    present = {manifest.name: manifest for manifest in manifests}
+    known = {name for _seq, name, _c4 in recorded}
+    for sequence, name, c4 in recorded:
+        manifest = present.get(name)
+        if manifest is None:
+            warnings.append(
+                f"ASC MHL generation {sequence.zfill(4)} ({name}) is missing; "
+                "the chain no longer matches it.")
+        elif c4_of_bytes(manifest.read_bytes()) != c4:
+            warnings.append(
+                f"ASC MHL generation {sequence.zfill(4)} ({name}) has changed "
+                "since it was recorded; the chain no longer matches it.")
+
+    entries = list(recorded)
+    for manifest in manifests:
+        if manifest.name not in known:
+            sequence = int(_MANIFEST_PATTERN.match(manifest.name).group(1))
+            entries.append((str(sequence), manifest.name,
+                            c4_of_bytes(manifest.read_bytes())))
+
+    chain = ET.Element("ascmhldirectory", {"xmlns": DIRECTORY_NAMESPACE})
+    for sequence, name, c4 in entries:
+        node = ET.SubElement(chain, "hashlist", {"sequencenr": sequence})
+        ET.SubElement(node, "path").text = name
+        ET.SubElement(node, "c4").text = c4
     _indent_and_write(chain, target)
-    return target
+    return target, warnings
+
+
+def write_chain(root: Path) -> Path:
+    """Update the chain file (see `update_chain`), discarding its warnings."""
+    return update_chain(root)[0]
 
 
 def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
@@ -411,7 +486,9 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
     target = ascmhl_dir(root) / manifest_filename(
         next_sequence(root), root.name or "root", moment)
     _indent_and_write(manifest, target)
-    write_chain(root)
+    # Surfaced on the job: the chain is evidence, and a generation it no longer
+    # matches must not pass in silence.
+    job.warnings.extend(update_chain(root)[1])
     return target
 
 

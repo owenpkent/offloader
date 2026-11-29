@@ -27,6 +27,12 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **The ASC MHL chain file was rebuilt from scratch on every write.** It
+  rehashed whatever generations were on disk, so a generation that had been
+  edited or bit-rotted got a fresh, matching C4 and a deleted one silently left
+  the chain. The chain is now append-only: recorded entries are kept as they
+  were, and a generation that is missing or no longer matches, an unreadable
+  chain (left untouched) and a missing chain (rebuilt) each add a job warning.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

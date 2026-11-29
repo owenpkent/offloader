@@ -293,6 +293,103 @@ def test_every_chain_entry_matches_its_manifest(tmp_path: Path):
             c4_of_bytes((directory / name).read_bytes())
 
 
+# ------------------------------------------- the chain is append-only
+
+
+def _chain_entries(destination: Path) -> dict[str, str]:
+    namespace = "{urn:ASC:MHL:DIRECTORY:v2.0}"
+    chain = ET.parse(destination / "ascmhl" / "ascmhl_chain.xml").getroot()
+    return {node.get("sequencenr"): node.find(f"{namespace}c4").text
+            for node in chain}
+
+
+def _write_generations(tmp_path: Path, count: int):
+    jobs = []
+    for _ in range(count):
+        job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
+        ascmhl.write_manifest(job, destination, when=WHEN)
+        jobs.append(job)
+    return jobs, destination
+
+
+def test_appending_a_generation_leaves_earlier_chain_bytes_alone(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    first = chain.read_text(encoding="utf-8")
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    second = chain.read_text(encoding="utf-8")
+    entry = first.split("</hashlist>")[0].split("<hashlist")[1]
+    assert entry in second
+    assert second.count("<hashlist") == 2
+    assert job.warnings == []
+
+
+def test_a_tampered_generation_keeps_its_original_c4_and_warns(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    original = _chain_entries(destination)["1"]
+    (first,) = ascmhl.existing_manifests(destination)
+    first.write_text(first.read_text(encoding="utf-8") + "<!-- edited -->",
+                     encoding="utf-8")
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    entries = _chain_entries(destination)
+    assert entries["1"] == original
+    assert set(entries) == {"1", "2"}
+    assert any("0001" in w and "changed" in w for w in job.warnings)
+
+
+def test_a_deleted_generation_keeps_its_entry_and_warns(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 2)
+    original = _chain_entries(destination)["1"]
+    first = ascmhl.existing_manifests(destination)[0]
+    first.unlink()
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    entries = _chain_entries(destination)
+    assert entries["1"] == original
+    assert set(entries) == {"1", "2", "3"}
+    assert any("0001" in w and "missing" in w for w in job.warnings)
+
+
+def test_an_unreadable_chain_is_left_alone_and_warns(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.write_bytes(b"<ascmhldirectory><not closed")
+    before = chain.read_bytes()
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert chain.read_bytes() == before
+    assert any("could not be read" in w and "not recorded" in w
+               for w in job.warnings)
+    assert len(ascmhl.existing_manifests(destination)) == 2
+
+
+def test_a_missing_chain_is_rebuilt_and_warns(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    (destination / "ascmhl" / "ascmhl_chain.xml").unlink()
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert set(_chain_entries(destination)) == {"1", "2"}
+    assert any("missing" in w and "rebuilt" in w for w in job.warnings)
+
+
+def test_a_first_generation_with_no_chain_does_not_warn(tmp_path: Path):
+    job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+    assert job.warnings == []
+
+
 # --------------------------------------------------------------- verifying
 
 
