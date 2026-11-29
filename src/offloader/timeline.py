@@ -564,9 +564,11 @@ def resolve(references: Sequence[Reference], search_roots: Sequence[Path], *,
        duplicates recorded; several that differ are AMBIGUOUS and nothing is
        chosen. Two limits on "wins":
 
-       * When the timeline's own path is readable it is the truth. The file
-         under the root counts only if it holds the same bytes; otherwise the
-         original is a GAP and the other file is reported as differing.
+       * When the timeline's own path is readable it is the truth, however
+         many different files of that name are under the roots. A candidate
+         that is that file (or holds its bytes) makes it PRESENT; otherwise
+         the original is a GAP and the others are reported as differing.
+         AMBIGUOUS is only for a target that cannot be read.
        * Distinct timeline references that share a basename must resolve to
          distinct files. Without content evidence one file cannot be shown to
          be any particular one of them, so each such reference is AMBIGUOUS
@@ -666,6 +668,29 @@ def _resolve_one(reference: Reference, table: dict[str, list[Path]],
     candidates = table.get(target.name.lower(), [])
     readable = target.is_file()
 
+    if candidates and readable:
+        # The timeline's own path is readable, so it is the truth and the
+        # only question is whether a file under the roots is that file. Several
+        # different files of this name are not ambiguous here: nothing needs
+        # choosing between them, because the original is in hand.
+        same = [c for c in candidates if _matches(target, c, algorithm)]
+        if same:
+            best = _closest(same, target)
+            return Resolution(
+                reference, Status.PRESENT, location=best,
+                alternatives=[c for c in candidates if c != best],
+                note=(f"{len(same)} byte-identical copies; either resolves"
+                      if len(same) > 1 else ""))
+        # The "MISSING MEDIA" slate case: the real file is reachable and the
+        # ones under the roots of that name are something else.
+        return Resolution(
+            reference, Status.GAP, location=target,
+            alternatives=list(candidates),
+            note=(f"a different file of this name is under the search roots "
+                  f"({_closest(candidates, target)}); the timeline's original "
+                  "is copied"),
+        )
+
     if candidates:
         best = _closest(candidates, target)
         others = [c for c in candidates if c != best]
@@ -678,19 +703,6 @@ def _resolve_one(reference: Reference, table: dict[str, list[Path]],
             )
         copies = (f"{len(candidates)} byte-identical copies; either resolves"
                   if others else "")
-
-        if readable:
-            if _matches(target, best, algorithm):
-                return Resolution(reference, Status.PRESENT, location=best,
-                                  alternatives=others, note=copies)
-            # The "MISSING MEDIA" slate case: the real file is reachable and
-            # the one under the root of that name is something else.
-            return Resolution(
-                reference, Status.GAP, location=target,
-                alternatives=list(candidates),
-                note=(f"a different file of this name is under the search roots "
-                      f"({best}); the timeline's original is copied"),
-            )
 
         if siblings > 1:
             return Resolution(

@@ -264,6 +264,12 @@ project uses [semantic versioning][semver].
   truncated by the very job that then refused. The engine now claims the file
   itself, last, after every refusal check; a control path inside a timeline's
   search roots is refused as well.
+- **A readable timeline path is the truth, even when the name is shared.**
+  When a reference's own path could be read and several different files of
+  that name were under the search roots, the result was `ambiguous` although
+  the original was in hand. It is now `present` if a candidate is that file
+  (or holds its bytes) and a `gap` copied from its own path otherwise, with
+  the others listed. `ambiguous` remains for an unreadable path.
 
 ### Added
 

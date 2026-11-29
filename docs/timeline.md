@@ -32,7 +32,7 @@ whole design.
 | `present` | A file of that name is under a search root (and, when the timeline's own path is readable, holds the same bytes) | no |
 | `substituted` | A camera original, satisfied by a proxy already here | no |
 | `gap` | Not here, but readable where the timeline says it is | **yes** |
-| `ambiguous` | Several files under the roots share the name and differ, or several different references share a name the roots hold only one file of | no, refuses |
+| `ambiguous` | The timeline's path is unreadable and several files under the roots share the name and differ, or several different references share a name the roots hold only one file of | no, refuses |
 | `missing` | Not here, and not where the timeline says either | no, cannot |
 | `offline` | The timeline names the clip but carries no path for it (an OTIO `MissingReference`, an FCP 7 `<file>` without `<pathurl>`) | no, cannot |
 | `unsupported` | A media reference this module does not resolve, such as an image sequence | no, cannot |
@@ -51,8 +51,11 @@ whole design.
    a name the drive already holds. Two limits apply:
    - When the timeline's own path is readable, it is the truth. The file under
      the root counts only if it holds the same bytes (size, then checksum);
-     otherwise the original is a `gap`, copied, and the other file is named in
-     the note and in a job warning.
+     otherwise the original is a `gap`, copied, and the other files are named
+     in the note and in a job warning. Same-named files never make a
+     readable timeline path `ambiguous`, however many differ: the original is in hand, so nothing has to be chosen. Several
+     different files sharing a name are `ambiguous` only when the timeline's
+     own path cannot be read.
    - Different references that share a basename (two different paths) must
      resolve to different files. When the roots hold only one file of that
      name and nothing shows which reference it is, every one of them is

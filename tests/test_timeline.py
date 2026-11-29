@@ -107,17 +107,67 @@ def test_differing_duplicates_are_ambiguous_and_nothing_is_chosen(library: Path)
     _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
     _write(library / "archival" / "88 Paralympics.mp4", b"the real footage" * 50)
 
-    wanted = Path(library, "archival", "88 Paralympics.mp4")
+    # The editor's path is on a volume that is not attached, so nothing says
+    # which of the two it was.
+    wanted = _elsewhere("88 Paralympics.mp4")
     report = timeline.resolve([_ref("88 Paralympics.mp4", wanted)], [library])
     (resolution,) = report.resolutions
 
     assert resolution.status is Status.AMBIGUOUS
     assert resolution.location is None, "must not choose between different files"
     assert len(resolution.alternatives) == 2
-    # The closest-path guess is offered, and labelled as a guess in the note.
-    assert resolution.alternatives[0] == wanted
     assert "different files share this name" in resolution.note
     assert report.unresolved == [resolution]
+
+
+def test_a_readable_timeline_path_that_is_one_of_the_candidates_is_present(
+        library: Path):
+    """The timeline's own path is the truth: several different files of this
+    name under the roots do not make a reference that points at one of them
+    ambiguous."""
+    _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
+    real = _write(library / "archival" / "88 Paralympics.mp4",
+                  b"the real footage" * 50)
+    _write(library / "other" / "88 Paralympics.mp4", b"a third file")
+
+    report = timeline.resolve([_ref("88 Paralympics.mp4", real)], [library])
+    (resolution,) = report.resolutions
+
+    assert resolution.status is Status.PRESENT
+    assert resolution.location == real
+    assert len(resolution.alternatives) == 2
+    assert report.gaps == []
+
+
+def test_a_readable_timeline_path_matching_no_candidate_is_a_gap(
+        library: Path, tmp_path: Path):
+    _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
+    _write(library / "other" / "88 Paralympics.mp4", b"a third file")
+    original = _write(tmp_path / "elsewhere" / "88 Paralympics.mp4",
+                      b"the real footage" * 50)
+
+    report = timeline.resolve([_ref("88 Paralympics.mp4", original)], [library])
+    (resolution,) = report.resolutions
+
+    assert resolution.status is Status.GAP
+    assert resolution.location == original
+    assert len(resolution.alternatives) == 2
+    assert "different file of this name" in resolution.note
+    assert report.differing == [resolution]
+
+
+def test_a_readable_timeline_path_matching_a_copy_by_content_is_present(
+        library: Path, tmp_path: Path):
+    """Not the same file, but the same bytes as one of several candidates."""
+    _write(library / "stand-ins" / "88 Paralympics.mp4", b"purple slate")
+    copy = _write(library / "archival" / "88 Paralympics.mp4", b"real" * 50)
+    original = _write(tmp_path / "elsewhere" / "88 Paralympics.mp4", b"real" * 50)
+
+    report = timeline.resolve([_ref("88 Paralympics.mp4", original)], [library])
+    (resolution,) = report.resolutions
+
+    assert resolution.status is Status.PRESENT
+    assert resolution.location == copy
 
 
 def test_generated_reference_is_reported_not_dropped():
