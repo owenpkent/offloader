@@ -1350,3 +1350,201 @@ def test_a_successful_replace_leaves_no_backup_of_the_old_chain(tmp_path: Path):
     names = sorted(p.name for p in (destination / "ascmhl").iterdir())
     assert len(names) == 4
     assert not [name for name in names if name.endswith((".tmp", ".old"))]
+
+
+# ------------------------- who can read the chain, beyond its mode bits
+
+
+def _another_group() -> int:
+    """A group this user belongs to that is not the one new files get."""
+    mine = os.getegid()
+    others = [gid for gid in os.getgroups() if gid != mine]
+    if not others:
+        pytest.skip("this user is in one group only")
+    return others[0]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_replacing_the_chain_keeps_its_group(tmp_path: Path):
+    """`0640` says who can read a file only together with its group. A new
+    file takes this user's group, so a chain shared through another group
+    stopped being readable by that group after its first update."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    group = _another_group()
+    os.chown(chain, -1, group)
+    os.chmod(chain, 0o640)
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    after = os.stat(chain)
+    assert (after.st_gid, stat.S_IMODE(after.st_mode)) == (group, 0o640)
+    assert manifest.name in chain.read_text("utf-8")
+    assert not job.report_failures
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_a_chain_whose_owner_or_group_cannot_be_kept_is_left_as_it_is(
+        tmp_path: Path, monkeypatch):
+    """When the new file cannot be given the chain's owner and group, the
+    update is refused: a chain with different readers is not a replacement."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    os.chown(chain, -1, _another_group())
+    before = chain.read_bytes()
+    before_names = sorted(p.name for p in directory.iterdir())
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(ascmhl.os, "fchown", refused)
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert chain.read_bytes() == before
+    assert sorted(p.name for p in directory.iterdir()) == sorted(
+        before_names + [manifest.name])
+    assert any("ASC MHL chain" in failure and "owner and group" in failure
+               for failure in job.report_failures)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+def test_the_staging_file_is_open_to_its_owner_alone_until_it_matches(
+        tmp_path: Path, monkeypatch):
+    """Created with the owner half of the chain's bits, so nothing a folder
+    hands to new files can let anyone else in before the chain's own access
+    has been put on it."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    os.chmod(chain, 0o664)
+    seen = []
+    real = os.open
+
+    def spy(path, flags, mode=0o777, **kwargs):
+        descriptor = real(path, flags, mode, **kwargs)
+        if str(path).endswith(".tmp"):
+            seen.append(stat.S_IMODE(os.fstat(descriptor).st_mode))
+        return descriptor
+
+    monkeypatch.setattr(ascmhl.os, "open", spy)
+    previous = os.umask(0o000)
+    try:
+        ascmhl.write_chain(destination)
+    finally:
+        os.umask(previous)
+    assert seen == [0o600]
+    assert stat.S_IMODE(os.stat(chain).st_mode) == 0o664
+
+
+def _acl_bytes(*entries: tuple[int, int, int]) -> bytes:
+    """A Linux POSIX access list as its xattr stores it: version 2, then
+    (tag, permissions, id) entries."""
+    import struct
+
+    return struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", tag, permissions, identifier)
+        for tag, permissions, identifier in entries)
+
+
+_ACL_ACCESS = "system.posix_acl_access"
+_ACL_DEFAULT = "system.posix_acl_default"
+_UNDEFINED = 0xFFFFFFFF
+# Tags: owner, named group, owning group, mask, other.
+_USER_OBJ, _GROUP, _GROUP_OBJ, _MASK, _OTHER = 0x01, 0x08, 0x04, 0x10, 0x20
+
+
+def _set_acl(path: Path, name: str, value: bytes) -> None:
+    try:
+        os.setxattr(path, name, value)
+    except OSError as exc:
+        pytest.skip(f"this volume keeps no POSIX access lists: {exc}")
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="Linux access lists")
+def test_replacing_the_chain_keeps_its_access_list(tmp_path: Path):
+    """A named group granted read on the chain itself keeps it."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    os.chmod(chain, 0o640)
+    granted = _acl_bytes((_USER_OBJ, 6, _UNDEFINED), (_GROUP_OBJ, 4, _UNDEFINED),
+                         (_GROUP, 4, _another_group()), (_MASK, 4, _UNDEFINED),
+                         (_OTHER, 0, _UNDEFINED))
+    _set_acl(chain, _ACL_ACCESS, granted)
+    recorded = os.getxattr(chain, _ACL_ACCESS)
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert os.getxattr(chain, _ACL_ACCESS) == recorded
+    assert stat.S_IMODE(os.stat(chain).st_mode) == 0o640
+    assert manifest.name in chain.read_text("utf-8")
+    assert not job.report_failures
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="Linux access lists")
+def test_a_chain_with_no_access_list_does_not_take_its_folders(tmp_path: Path):
+    """The folder hands a named group read on every new file. The chain has
+    no list of its own, and must not come out of an update with the
+    folder's."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    os.chmod(chain, 0o600)
+    _set_acl(directory, _ACL_DEFAULT, _acl_bytes(
+        (_USER_OBJ, 7, _UNDEFINED), (_GROUP_OBJ, 5, _UNDEFINED),
+        (_GROUP, 4, _another_group()), (_MASK, 5, _UNDEFINED),
+        (_OTHER, 0, _UNDEFINED)))
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    with pytest.raises(OSError):
+        os.getxattr(chain, _ACL_ACCESS)
+    assert stat.S_IMODE(os.stat(chain).st_mode) == 0o600
+    assert manifest.name in chain.read_text("utf-8")
+    assert not job.report_failures
+
+
+def _macos_acl(path: Path) -> list[str]:
+    listing = subprocess.run(["ls", "-le", str(path)], check=True,
+                             capture_output=True, text=True).stdout
+    return [line.strip() for line in listing.splitlines()[1:]]
+
+
+@pytest.mark.skipif(os.uname().sysname != "Darwin" if hasattr(os, "uname")
+                    else True, reason="macOS access lists")
+def test_replacing_the_chain_keeps_its_macos_access_list(tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    subprocess.run(["chmod", "+a", "everyone allow read", str(chain)],
+                   check=True, capture_output=True)
+    recorded = _macos_acl(chain)
+    assert any("everyone allow read" in line for line in recorded)
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert _macos_acl(chain) == recorded
+    assert manifest.name in chain.read_text("utf-8")
+    assert not job.report_failures
+
+
+@pytest.mark.skipif(os.uname().sysname != "Darwin" if hasattr(os, "uname")
+                    else True, reason="macOS access lists")
+def test_a_macos_chain_with_no_access_list_does_not_take_its_folders(
+        tmp_path: Path):
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    subprocess.run(["chmod", "+a", "everyone allow read,file_inherit",
+                    str(directory)], check=True, capture_output=True)
+    assert _macos_acl(chain) == []
+
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert _macos_acl(chain) == []
+    assert manifest.name in chain.read_text("utf-8")
+    assert not job.report_failures

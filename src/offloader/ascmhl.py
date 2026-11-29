@@ -15,12 +15,14 @@ the root hash, and the C4 in the chain file all reproduce byte for byte.
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import glob
 import os
 import platform
 import re
 import secrets
 import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -486,11 +488,16 @@ def _create_staging_windows(candidate: Path, chain: Path) -> int:
 def _create_staging(candidate: Path, existing_chain: Path | None) -> int:
     """Create the staging file exclusively and return its descriptor.
 
-    With an existing chain the file starts with that chain's access rules
-    (Windows DACL) or permission bits (POSIX), so at no moment is it more
-    accessible than the chain it will replace. Without one (a new history) it
-    is an ordinary create and takes what its folder and the umask give.
-    Raises `FileExistsError` when the name is taken.
+    With an existing chain the file is given that chain's access before any
+    content goes into it: its DACL on Windows; its owner, group, access list
+    and permission bits on POSIX. At no moment is it open to anyone the chain
+    is not, and the chain that replaces the old one is readable by the same
+    people. Without an existing chain (a new history) it is an ordinary
+    create and takes what its folder and the umask give.
+
+    Raises `FileExistsError` when the name is taken, and `OSError` when the
+    chain's access cannot be reproduced, in which case nothing is written and
+    the existing chain stays as it is.
     """
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
              | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
@@ -498,18 +505,140 @@ def _create_staging(candidate: Path, existing_chain: Path | None) -> int:
         return os.open(longpath.extended(candidate), flags, 0o666)
     if os.name == "nt":
         return _create_staging_windows(candidate, existing_chain)
-    mode = stat.S_IMODE(os.stat(existing_chain).st_mode)
-    # The chain's bits as the creation mode, so the file never has one the
-    # chain lacks; fchmod then makes them exact, as the umask may have
-    # removed some. Both happen while the file is still empty.
-    descriptor = os.open(longpath.extended(candidate), flags, mode)
+    return _create_staging_posix(candidate, existing_chain, flags)
+
+
+def _create_staging_posix(candidate: Path, chain: Path, flags: int) -> int:
+    """Create `candidate` and make it the existing `chain`'s twin in access.
+
+    Permission bits alone do not say who can read a file. A file created
+    here belongs to this user and this user's group (or the folder's, under
+    setgid), and takes whatever access list the folder hands to new files;
+    the chain it replaces may have another owner, another group and a list
+    of its own. Copying the bits and renaming would then quietly change who
+    can read the chain: `0640` means something else once the group has.
+
+    So the file is created open to its owner alone (the owner half of the
+    chain's bits, which no folder default can widen), then given the chain's
+    owner and group, then its access list, then its exact bits, all while it
+    is empty. If any of that is refused the file is removed and the error
+    raised: the old chain is kept rather than replaced by one with different
+    readers.
+    """
+    recorded = os.stat(chain)
+    mode = stat.S_IMODE(recorded.st_mode)
+    descriptor = os.open(longpath.extended(candidate), flags, mode & 0o700)
     try:
+        created = os.fstat(descriptor)
+        owner = recorded.st_uid if recorded.st_uid != created.st_uid else -1
+        group = recorded.st_gid if recorded.st_gid != created.st_gid else -1
+        if owner != -1 or group != -1:
+            try:
+                os.fchown(descriptor, owner, group)
+            except OSError as exc:
+                raise OSError(
+                    exc.errno,
+                    "could not give the new chain the owner and group of the "
+                    f"existing one ({recorded.st_uid}:{recorded.st_gid}): "
+                    f"{exc.strerror}") from exc
+        try:
+            _copy_access_list(chain, descriptor)
+        except OSError as exc:
+            raise OSError(
+                exc.errno,
+                "could not give the new chain the access list of the "
+                f"existing one: {exc.strerror}") from exc
+        # Last, and exact: the umask took bits off at creation, and on Linux
+        # the group bits are the mask of the list just set.
         os.fchmod(descriptor, mode)
     except BaseException:
         os.close(descriptor)
         longpath.unlink(candidate)  # created here, not yet handed back
         raise
     return descriptor
+
+
+#: Where Linux keeps a file's POSIX access list.
+_ACL_XATTR = "system.posix_acl_access"
+#: "This file has none" and "this volume keeps none", for an access list.
+_NO_ACCESS_LIST = {code for code in (
+    getattr(errno, "ENODATA", None), getattr(errno, "ENOATTR", None),
+    getattr(errno, "ENOTSUP", None), getattr(errno, "EOPNOTSUPP", None))
+    if code is not None}
+
+
+def _copy_access_list(chain: Path, descriptor: int) -> None:
+    """Make the open file's access list the same as `chain`'s: copied when
+    the chain has one, removed when the chain has none and the folder gave
+    the new file one. A volume that keeps no access lists has nothing to do.
+    """
+    if hasattr(os, "getxattr"):
+        _copy_access_list_linux(chain, descriptor)
+    elif sys.platform == "darwin":
+        _copy_access_list_macos(chain, descriptor)
+
+
+def _copy_access_list_linux(chain: Path, descriptor: int) -> None:
+    try:
+        recorded = os.getxattr(chain, _ACL_XATTR)
+    except OSError as exc:
+        if exc.errno not in _NO_ACCESS_LIST:
+            raise
+        recorded = None
+    if recorded is not None:
+        os.setxattr(descriptor, _ACL_XATTR, recorded)
+        return
+    try:
+        os.removexattr(descriptor, _ACL_XATTR)
+    except OSError as exc:
+        if exc.errno not in _NO_ACCESS_LIST:
+            raise
+
+
+def _copy_access_list_macos(chain: Path, descriptor: int) -> None:
+    import ctypes
+
+    extended = 0x100  # ACL_TYPE_EXTENDED, the only kind macOS has
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        get_file, get_fd = libc.acl_get_file, libc.acl_get_fd_np
+        set_fd, new, free = libc.acl_set_fd_np, libc.acl_init, libc.acl_free
+    except (OSError, AttributeError):
+        return
+    get_file.restype = get_fd.restype = new.restype = ctypes.c_void_p
+    get_file.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    get_fd.argtypes = [ctypes.c_int, ctypes.c_int]
+    set_fd.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    set_fd.restype = ctypes.c_int
+    new.argtypes = [ctypes.c_int]
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_int
+
+    ctypes.set_errno(0)
+    recorded = get_file(os.fsencode(chain), extended)
+    if not recorded:
+        code = ctypes.get_errno()
+        if code not in (0, errno.ENOENT) and code not in _NO_ACCESS_LIST \
+                and code != errno.EINVAL:
+            raise OSError(code, os.strerror(code))
+        if code not in (0, errno.ENOENT):
+            return                      # the volume keeps no access lists
+    inherited = get_fd(descriptor, extended)
+    empty = None
+    try:
+        if not recorded and not inherited:
+            return                      # none on either: nothing to do
+        wanted = recorded
+        if not wanted:
+            # An empty list is how one is removed (what `chmod -N` does).
+            wanted = empty = new(0)
+        if set_fd(descriptor, wanted, extended) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+    finally:
+        for acl in (recorded, inherited, empty):
+            if acl:
+                free(acl)
 
 
 def _discard(temporary: Path | None) -> None:
@@ -531,9 +660,11 @@ def _replace_atomically(element: ET.Element, path: Path) -> str | None:
     temporary file this call created is unlinked. Its name does not match the
     manifest pattern. A new history's file is created with the ordinary mode
     (`mkstemp` would make it owner-only, locking other users of a shared
-    volume out). Over an existing chain it is created with that chain's
-    permission bits (POSIX) or access rules (Windows) from the first open, so
-    it is never more accessible than the chain; see `_create_staging`. On
+    volume out). Over an existing chain it is given that chain's access
+    before any content: its owner, group, access list and permission bits
+    (POSIX) or its access rules (Windows). It is never more accessible than
+    the chain, and the chain is readable by the same people afterwards; when
+    that cannot be done the old chain is kept. See `_create_staging`. On
     Windows the chain is then replaced with `ReplaceFileW`, which keeps its
     access rules. Every operation on the temporary file goes
     through `longpath`, since its name is longer than the chain's.

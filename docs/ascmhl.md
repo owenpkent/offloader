@@ -117,10 +117,16 @@ temporary file in the `ascmhl/` folder, created exclusively so that nothing
 already there is opened, followed or removed, and moved over the old one. A
 failed write (a full disk) leaves the existing chain exactly as it was, and
 only a temporary file this write created is cleaned up. Over an existing
-chain the temporary file is created with that chain's permission bits (POSIX)
-or access rules (Windows) from the first open, so it is never more accessible
-than the chain it replaces; a new history's file gets the ordinary creation
-mode. On Windows the chain is then replaced with `ReplaceFileW`, which keeps
+chain the temporary file is given that chain's access before any content goes
+into it: its owner, group, access list and permission bits on POSIX, its access
+rules on Windows. Permission bits alone do not say who can read a file, so
+copying only those would change the chain's readers whenever the new file's
+group or its folder's defaults differ. The file is never more accessible than
+the chain it replaces, and the chain is readable by the same people afterwards.
+When that access cannot be reproduced (on POSIX, a chain owned by another
+user, whose ownership only that user or root can give a file) the update is
+refused, the old chain is kept and the job reports the failure. A new
+history's file gets the ordinary creation mode. On Windows the chain is then replaced with `ReplaceFileW`, which keeps
 the access rules set on the file itself (when the user may write the chain but
 not change its permissions, the update still goes through with the copy of
 the rules made when it began, and a job warning says so). The replace is always given a backup name, so each failure it documents

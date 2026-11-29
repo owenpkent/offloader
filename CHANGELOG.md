@@ -41,10 +41,13 @@ project uses [semantic versioning][semver].
   chain (rebuilt), adds a job warning. The chain is replaced atomically through
   a uniquely named, exclusively created temporary file (nothing that already
   exists is opened or removed), so a failed write keeps the old one. The
-  temporary file is created with an existing chain's permission bits on POSIX
-  or access rules on Windows from the first open, never wider, and the chain
-  keeps them (on Windows, when the user may not change
-  permissions the update still goes through without them, with a warning), and a chain path
+  temporary file is given an existing chain's access before any content: its
+  owner, group, access list and permission bits on POSIX, its access rules on
+  Windows. It is never wider than the chain, and the chain is readable by the
+  same people afterwards; where that cannot be reproduced the old chain is
+  kept. (On Windows, when the replace may not merge the rules, the update
+  still goes through with the copy of them made when it began, with a
+  warning), and a chain path
   close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a
   number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
   leaves the new generation unrecorded, which is a report failure: the job
