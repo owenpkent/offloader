@@ -202,6 +202,8 @@ class SimpleModePanel(QWidget):
         # so the disabled state explains itself.
         is_media = self._profile.currentData() == Profile.MEDIA.value
         self._thumbnails.setEnabled(is_media)
+        # Proxies are a camera-card idea, so the option is moot for data.
+        self._proxies_first.setEnabled(is_media)
 
     def build_preset(self) -> Preset:
         return Preset(

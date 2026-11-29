@@ -50,6 +50,9 @@ class QueueItem:
     source: Path
     name: str
     preset: Preset
+    #: The job's own name, without the suffix auto-naming adds to a taken
+    #: one. What the manifests record; see `Job.identity`.
+    identity: str | None = None
     state: JobState = JobState.QUEUED
     fraction: float = 0.0
     stage: str = ""
@@ -150,7 +153,8 @@ class _Runner(QThread):
     def run(self) -> None:  # noqa: D102 - QThread entry point
         item = self._item
         try:
-            options = item.preset.to_options(job_name=item.name)
+            options = item.preset.to_options(job_name=item.name,
+                                             job_identity=item.identity)
             job = engine.run(item.source, options, self._on_progress, item.control)
             reports = self._write_reports(job, item.preset)
             self.completed.emit(item.identifier, job, reports, None)
@@ -188,15 +192,20 @@ class QueueController(QObject):
     # ---------------------------------------------------------------- queue
     def enqueue(self, source: Path, preset: Preset, name: str | None = None) -> QueueItem:
         source = Path(source)
-        resolved = name or naming.build(
-            preset.naming_template, source,
-            volume_label=default_source_name(source), taken=self._taken_names()
-        )
+        if name:
+            resolved = identity = name
+        else:
+            resolved, identity = naming.build_with_identity(
+                preset.naming_template, source,
+                volume_label=default_source_name(source),
+                taken=self._taken_names()
+            )
         item = QueueItem(
             identifier=self._next_id,
             source=source,
             name=resolved,
             preset=preset,
+            identity=identity,
         )
         self._next_id += 1
         self.items.append(item)
