@@ -284,8 +284,8 @@ offloader offload --source E:\ --dest D:\audio\082226\SOUND_A --name SOUND_A
   the filmstrip glyph in place of the contact sheet.
 
 The CSV gains `Audio Codec`, `Audio Channels`, `Sample Rate (Hz)`, `Bit Depth`,
-`Recorder`, `Project`, `Track Names` and `Note` columns, blank for files that
-carry none of it. The existing `Reel`, `Scene`, `Take` and `Good Take` columns
+`Recorder`, `Project`, `Track Names` and `Note` columns, appended after `Companion Of` so existing
+columns keep their positions, and blank for files that carry none of it. The existing `Reel`, `Scene`, `Take` and `Good Take` columns
 are filled from whichever department wrote the slate: a sound roll lands in
 `Reel`, and a circled take reads as a good take, so one column means one thing
 whichever cart the card came off.

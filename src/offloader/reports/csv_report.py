@@ -46,10 +46,6 @@ COLUMNS = [
     "Duration (sec)",
     "Frames",
     "Timecode",
-    "Audio Codec",
-    "Audio Channels",
-    "Sample Rate (Hz)",
-    "Bit Depth",
     "Camera",
     "Lens",
     "Reel",
@@ -57,14 +53,20 @@ COLUMNS = [
     "Take",
     "Good Take",
     "Colour Science",
-    "Recorder",
-    "Project",
-    "Track Names",
-    "Note",
     "Error",
     # Appended rather than slotted in beside the file columns, so an existing
     # consumer reading by index is unaffected.
     "Companion Of",
+    # Sound-card and audio columns, appended after the original set for the
+    # same reason.
+    "Audio Codec",
+    "Audio Channels",
+    "Sample Rate (Hz)",
+    "Bit Depth",
+    "Recorder",
+    "Project",
+    "Track Names",
+    "Note",
 ]
 
 
@@ -126,9 +128,6 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                 f"{media.duration_sec:.3f}" if media.duration_sec else "",
                 media.frame_count or "",
                 media.timecode or "",
-                # The first track speaks for the file: a sound card's rows are
-                # one track each, and a clip's extra tracks share its format.
-                *_audio_columns(media),
                 media.camera.model or "",
                 media.camera.lens or "",
                 media.camera.reel or media.sound.tape or "",
@@ -136,6 +135,11 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                 media.camera.take or media.sound.take or "",
                 _good_take(media),
                 media.camera.colour_science or "",
+            ]
+            extra = [
+                # The first track speaks for the file: a sound card's rows are
+                # one track each, and a clip's extra tracks share its format.
+                *_audio_columns(media),
                 media.sound.recorder or "",
                 media.sound.project or "",
                 "; ".join(media.sound.track_names),
@@ -150,7 +154,7 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                 writer.writerow(base + ["", "", "", "Skipped",
                                         format_file_datetime(entry.created),
                                         format_file_datetime(entry.modified)]
-                                + tail + ["", belongs_to])
+                                + tail + ["", belongs_to] + extra)
                 continue
 
             for number, destination in enumerate(entry.destinations, start=1):
@@ -166,5 +170,6 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                     ]
                     + tail
                     + [destination.error or "", belongs_to]
+                    + extra
                 )
     return path
