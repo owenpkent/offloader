@@ -542,7 +542,9 @@ The short version:
   by the engine, so the CLI, GUI and library callers cannot disagree about it.
 - Files are written under a `.offloader-partial` name and only moved into place
   once complete and verified. A failed or interrupted copy never damages what
-  was already there and never leaves a plausible-looking filename.
+  was already there and never leaves a plausible-looking filename. A source
+  file already named like that is a leftover, and is reported rather than
+  copied.
 - `--verify full` evicts each file from the page cache before reading it back,
   because a read straight after a write is otherwise served from memory and
   proves nothing about the device.

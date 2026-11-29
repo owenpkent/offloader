@@ -85,6 +85,26 @@ the *right name* and the wrong length. That is the most dangerous artefact an
 offload tool can produce — it survives a visual check, and it survives a
 size-only comparison on the next run.
 
+Cleanup deletes staging files and promotion replaces them, which is only safe
+while no real final file carries the suffix. So a source file whose name ends
+in `.offloader-partial` (compared case-insensitively) is never copied. It is a
+leftover from an interrupted offload, typically on a shuttle drive being
+offloaded again. It used to be copied like any other file, under a final name
+that a later file's staging name could equal; that file was then truncated or
+deleted after being reported Verified. Each one is named in a job warning
+saying it was not copied. It does not fail the job and has no manifest entry:
+it is not card content, and an unhashed entry could never be answered by a
+rerun. The rule is applied in the scan, so the copy, `report` and the app's
+duplicate-card check all see the same file list, and to a timeline selection,
+by source name and by final name.
+
+A file already sitting at a staging name is never opened or deleted either. It
+may be a partial left by an interrupted run, but it may also be a file an
+earlier version copied under that name and reported Verified, and nothing
+distinguishes the two. The copy is staged as `<name>.2.offloader-partial` (or
+the next free number) instead, and a warning names the file that was left
+alone, which can be deleted once nothing needs it.
+
 ## What "verified" actually means
 
 Three modes, and it is worth being precise about what each proves.

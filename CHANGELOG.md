@@ -35,6 +35,13 @@ project uses [semantic versioning][semver].
   Destinations are now compared with the source and with each other by
   identity as well as by resolved path, and every folder a copy is staged in
   is checked before anything is written there; a file refused this way fails.
+- **A leftover staging file could be certified and then destroyed.** A
+  source file named `*.offloader-partial` (a leftover on a re-offloaded
+  shuttle drive) was copied under that name, where a later file's staging
+  copy could truncate or delete it after it was reported Verified. Such files
+  are no longer copied; each is named in a job warning. An existing file at a
+  staging name is never opened: the copy is staged under the next free
+  staging name and the file is left alone, with a warning.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

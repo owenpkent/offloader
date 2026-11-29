@@ -61,6 +61,25 @@ READ_AHEAD = 3
 PARTIAL_SUFFIX = ".offloader-partial"
 
 
+def is_staging_name(name: str) -> bool:
+    """Whether `name` is a staging file's, as a case-insensitive volume sees it.
+
+    Cleanup deletes staging files and promotion replaces them, which is only
+    safe while no real final file can carry the suffix. So a source file named
+    like one is never copied: it is a leftover from an interrupted offload,
+    and copying it would give it a final name that a later file's staging
+    name can equal, to be truncated or deleted after it was reported Verified.
+    Casefolded, like `_collision_key`, because the destination volume may not
+    tell `X.MOV.OFFLOADER-PARTIAL` from the staging name of `x.mov`.
+    """
+    return unicodedata.normalize("NFC", name.casefold()).endswith(PARTIAL_SUFFIX)
+
+
+def _staging_warning(path: Path, consequence: str = "was not copied") -> str:
+    return (f"{path} is a leftover staging file from an interrupted offload "
+            f"(its name ends in {PARTIAL_SUFFIX}) and {consequence}")
+
+
 class _ReaderStopped(Exception):
     """Raised inside the read-ahead thread when the copy stopped under it."""
 
@@ -766,7 +785,8 @@ def _is_directory_link(path: str) -> bool:
 
 def scan(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES, *,
          errors: list[ScanProblem] | None = None,
-         links: list[Path] | None = None) -> list[Path]:
+         links: list[Path] | None = None,
+         staging: list[Path] | None = None) -> list[Path]:
     """Every file under `root`, sorted, with junk filtered out.
 
     A directory that cannot be listed is appended to `errors` rather than
@@ -782,6 +802,12 @@ def scan(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES, *,
     directory under the alias name. Not entering any of them means the real
     directory is always scanned under its real name. The root is entered even
     when it is itself a link: that is the folder the operator chose.
+
+    A file whose name is a staging file's (`is_staging_name`) is never
+    returned, whatever `excludes` says, and each one is appended to `staging`
+    so the caller can say so. It is left out here rather than in `run()` so
+    every caller (the copy, `rescan`, the app's duplicate-card fingerprint)
+    sees the same file list.
 
     The walk runs on the extended-length form of the root (see `longpath`),
     so a directory whose name Win32 would trim, or one past MAX_PATH, is
@@ -836,8 +862,13 @@ def scan(root: Path, excludes: Iterable[str] = DEFAULT_EXCLUDES, *,
         dirnames[:] = keep
         for filename in sorted(filenames):
             candidate = here / filename
-            if not is_excluded(candidate, patterns):
-                found.append(candidate)
+            if is_excluded(candidate, patterns):
+                continue
+            if is_staging_name(filename):
+                if staging is not None:
+                    staging.append(candidate)
+                continue
+            found.append(candidate)
     return found
 
 
@@ -1214,6 +1245,33 @@ def _warn_on_split_companions(job: Job) -> None:
         )
 
 
+def _staging_path(target: Path) -> tuple[Path, Path | None]:
+    """Where to stage `target`, and the existing file that was in the way.
+
+    Normally `<name>.offloader-partial`. Opening that with "wb" truncates
+    whatever is there, and cleanup deletes it, so an existing file at that
+    name is never used: it may be a partial an interrupted run left behind,
+    but it may also be a file an earlier version copied under that name and
+    reported Verified (a leftover partial on a re-offloaded shuttle drive).
+    Nothing here can tell which, so it is left alone and the copy is staged
+    as `<name>.2.offloader-partial` or the next free number instead. Every
+    candidate still ends in the suffix, so it is still recognisably a staging
+    file. Judged by `lstat`, so a dangling link at the name is not followed.
+    """
+    first = target.with_name(target.name + PARTIAL_SUFFIX)
+    candidate, number = first, 1
+    while True:
+        try:
+            longpath.lstat(candidate)
+        except (OSError, ValueError):
+            # Free, or under a folder that is not there yet. Anything else
+            # that stops `lstat` (no permission, no such volume) stops the
+            # open too, which then fails the file with the real error.
+            return candidate, (None if candidate == first else first)
+        number += 1
+        candidate = target.with_name(f"{target.name}.{number}{PARTIAL_SUFFIX}")
+
+
 def _discard(targets: Iterable[Path]) -> None:
     """Delete half-written destinations. A partial file that looks complete is
     worse than no file at all."""
@@ -1282,18 +1340,32 @@ def run(source_root: Path, options: OffloadOptions,
     #: A selection is not scanned, so both stay empty for one.
     scan_errors: list[ScanProblem] = []
     links: list[Path] = []
+    #: Files named like a staging file, which are never copied (see
+    #: `is_staging_name`). Reported as warnings; not card content, so they
+    #: neither fail the job nor get a manifest entry.
+    staging: list[Path] = []
 
     if options.selection is not None:
         assert_selection_is_safe(options.selection, dest_roots)
-        files = [Path(entry.source) for entry in options.selection]
+        selection = []
+        for entry in options.selection:
+            # The final name too: a selector chooses it, and it is the name
+            # that must never carry the suffix.
+            if (is_staging_name(Path(entry.source).name)
+                    or is_staging_name(Path(entry.relative).name)):
+                staging.append(Path(entry.source))
+            else:
+                selection.append(entry)
+        files = [Path(entry.source) for entry in selection]
         seen = {os.path.normcase(str(p)) for p in files}
         if len(seen) != len(files):
             raise ValueError("selection lists the same source file twice")
-        relatives = {Path(e.source): Path(e.relative) for e in options.selection}
-        roots = {Path(e.source): Path(e.root) for e in options.selection}
+        relatives = {Path(e.source): Path(e.relative) for e in selection}
+        roots = {Path(e.source): Path(e.root) for e in selection}
     else:
         assert_safe_destinations(source_root, dest_roots)
-        files = scan(source_root, options.excludes, errors=scan_errors, links=links)
+        files = scan(source_root, options.excludes, errors=scan_errors,
+                     links=links, staging=staging)
         roots = {}
 
     assert_no_destination_collisions(files, source_root, dest_roots,
@@ -1354,6 +1426,8 @@ def run(source_root: Path, options: OffloadOptions,
             f"{link} is a symbolic link or junction and was not followed, so "
             "nothing under it was copied; offload its target directly if it "
             "is needed")
+    for path in staging:
+        job.warnings.append(_staging_warning(path))
 
     job.report_dir_name = choose_report_folder(
         job.name, files, source_root, dest_roots, options.preserve_structure,
@@ -1492,7 +1566,17 @@ def run(source_root: Path, options: OffloadOptions,
         # Write under a temporary name and only rename once the copy is proven.
         # An existing good file at the destination is never opened, so a failed
         # or interrupted attempt cannot take it down with it.
-        partials = [t.with_name(t.name + PARTIAL_SUFFIX) for t in targets]
+        partials = []
+        for target in targets:
+            partial, in_the_way = _staging_path(target)
+            partials.append(partial)
+            if in_the_way is not None:
+                job.warnings.append(
+                    f"{in_the_way} was already at the destination and was left "
+                    f"alone; this copy was staged as {partial.name} instead. It "
+                    "is a leftover from an interrupted offload, or a file an "
+                    "earlier version copied under that name, and can be "
+                    "deleted once nothing needs it")
 
         bytes_at_start = counters.job_bytes_done
 
@@ -1931,7 +2015,9 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
     source_root = Path(source_root)
     scan_errors: list[ScanProblem] = []
     links: list[Path] = []
-    files = scan(source_root, options.excludes, errors=scan_errors, links=links)
+    staging: list[Path] = []
+    files = scan(source_root, options.excludes, errors=scan_errors, links=links,
+                 staging=staging)
     algorithm = get_algorithm(options.algorithm)
     host = sysinfo.collect()
 
@@ -1956,6 +2042,8 @@ def rescan(source_root: Path, destination_roots: Sequence[Path],
         scan_errors.append(ScanProblem(link, "not followed", link=True))
         job.warnings.append(
             f"{link} is a symbolic link or junction and was not followed")
+    for path in staging:
+        job.warnings.append(_staging_warning(path, "was left out of this report"))
     thumb_dir = options.thumbnail_dir or (source_root / f"{job.name}_Reports" / "thumbs")
     thumb_memo = thumbs.DecoderMemo()
     total = sum(_size_or_zero(p) for p in files)

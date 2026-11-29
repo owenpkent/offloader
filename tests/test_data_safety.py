@@ -622,3 +622,129 @@ def test_paranoid_says_so_when_it_could_not_drop_the_cache(tmp_path: Path,
 
     assert any("second read" in w and "memory" in w for w in job.warnings), \
         job.warnings
+
+
+# ------------------------------------------------------------ staging names
+
+
+def _tree(root: Path, files: dict[str, bytes]) -> Path:
+    for relative, data in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return root
+
+
+@pytest.mark.parametrize("preserve_structure", [True, False],
+                         ids=["structure", "flat"])
+@pytest.mark.parametrize("leftover", [
+    "B/x.mov.offloader-partial",
+    "B/x.mov.OFFLOADER-Partial",
+    # Scanned before the clip, so the old code promoted it first and the
+    # clip's staging file, when flattened, then truncated it.
+    "0/x.mov.offloader-partial",
+])
+def test_a_leftover_staging_file_on_the_card_is_reported_not_copied(
+        tmp_path: Path, capsys, preserve_structure, leftover):
+    """A shuttle drive re-offloaded after an interrupted run holds a staging
+    file. It used to be copied like any other file and given a final name
+    that a later file's staging name could equal, to be truncated or deleted
+    after it had been reported Verified."""
+    from offloader import cli
+
+    card = _tree(tmp_path / "card", {"A/x.mov": PAYLOAD,
+                                     leftover: b"half of somebody's clip"})
+    dest = tmp_path / "dest"
+    job = engine.run(card, _options(tmp_path,
+                                    preserve_structure=preserve_structure))
+
+    assert job.final_status == "Verified"
+    assert [entry.relative.as_posix() for entry in job.files] == ["A/x.mov"]
+    assert _partials_under(dest) == []
+    target = dest / ("A/x.mov" if preserve_structure else "x.mov")
+    assert target.read_bytes() == PAYLOAD
+    named = Path(leftover).name
+    assert any(named in w and "not copied" in w for w in job.warnings), job.warnings
+    rows = [Path(row.path).name for row in job.manifest_rows(0)]
+    assert rows == ["x.mov"]
+    # Every caller of scan sees the same list, the app's duplicate-card
+    # fingerprint among them.
+    assert engine.scan(card) == [entry.source for entry in job.files]
+    assert (card / leftover).read_bytes() == b"half of somebody's clip"
+
+    # And the CLI says so.
+    assert cli.main(["offload", "--source", str(card), "--dest",
+                     str(tmp_path / "dest2"), "--no-probe", "--quiet",
+                     "--retries", "1"]) == 0
+    assert named in capsys.readouterr().err
+
+
+def test_scan_reports_staging_files_it_leaves_out(tmp_path: Path):
+    card = _tree(tmp_path / "card", {"x.mov": b"1", "y.MOV.Offloader-Partial": b"2"})
+    staging: list[Path] = []
+    # Excludes do not bring them back: the rule is not a preference.
+    assert engine.scan(card, (), staging=staging) == [card / "x.mov"]
+    assert staging == [card / "y.MOV.Offloader-Partial"]
+
+
+def test_a_selection_never_copies_a_staging_file(tmp_path: Path):
+    card = _tree(tmp_path / "lib", {"x.mov": PAYLOAD,
+                                    "y.mov.offloader-partial": b"leftover",
+                                    "z.mov": b"zed"})
+    dest = tmp_path / "dest"
+    selection = [
+        engine.SelectedFile(card / "x.mov", Path("x.mov"), card),
+        engine.SelectedFile(card / "y.mov.offloader-partial",
+                            Path("y.mov.offloader-partial"), card),
+        # A final name the selector chose that carries the suffix.
+        engine.SelectedFile(card / "z.mov", Path("z.mov.offloader-partial"), card),
+    ]
+    job = engine.run(card, _options(tmp_path, selection=selection))
+    assert job.final_status == "Verified"
+    assert [entry.source.name for entry in job.files] == ["x.mov"]
+    assert _partials_under(dest) == []
+    assert sum("not copied" in w for w in job.warnings) == 2, job.warnings
+
+
+def test_a_rerun_never_truncates_a_file_already_at_a_staging_name(tmp_path: Path):
+    """Before staging names were refused on the card, a leftover partial was
+    copied and promoted under its own name, `Clips/x.mov.offloader-partial`,
+    and an earlier manifest lists it as verified. That is exactly where a
+    rerun stages `Clips/x.mov`: opening it with "wb" truncated it, and
+    promotion then renamed it away. Nothing can tell that file from a partial
+    an interrupted run left, so it is never opened, and the copy is staged
+    under the next free staging name instead."""
+    card = _tree(tmp_path / "card", {"Clips/x.mov": PAYLOAD})
+    dest = tmp_path / "dest"
+    earlier = _tree(dest, {"Clips/x.mov.offloader-partial": b"verified last time"})
+    stale = earlier / "Clips" / "x.mov.offloader-partial"
+    before = _identity(stale)
+
+    job = engine.run(card, _options(tmp_path))
+
+    assert job.final_status == "Verified"
+    assert (dest / "Clips" / "x.mov").read_bytes() == PAYLOAD
+    assert stale.read_bytes() == b"verified last time"
+    assert _identity(stale) == before
+    assert _partials_under(dest) == [stale]
+    assert any("x.mov.offloader-partial" in w and "left alone" in w
+               for w in job.warnings), job.warnings
+
+
+def test_a_failed_copy_staged_under_another_name_leaves_the_staging_name_alone(
+        tmp_path: Path, monkeypatch):
+    """Cleanup after a failure deletes only the staging file this run made."""
+    card = _tree(tmp_path / "card", {"x.mov": PAYLOAD})
+    dest = _tree(tmp_path / "dest", {"x.mov.offloader-partial": b"not ours"})
+    real = engine.longpath.open_binary
+
+    def failing(path, mode="rb"):
+        if "r" in mode and str(path).endswith("card" + os.sep + "x.mov"):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real(path, mode)
+
+    monkeypatch.setattr(engine.longpath, "open_binary", failing)
+    job = engine.run(card, _options(tmp_path, retry=_fast()))
+    assert job.final_status == "Failed"
+    assert (dest / "x.mov.offloader-partial").read_bytes() == b"not ours"
+    assert _partials_under(dest) == [dest / "x.mov.offloader-partial"]
