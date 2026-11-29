@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import re
+import secrets
 import stat
 import subprocess
 from pathlib import Path
@@ -536,6 +537,35 @@ def test_the_chain_mode_is_applied_before_any_content_is_written(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_the_staging_file_is_never_wider_than_the_chain_it_replaces(
+        tmp_path: Path, monkeypatch):
+    """Created restrictive from the first open, not narrowed afterwards: with a
+    umask that removes nothing, the file's mode right after it exists must
+    hold no bit the 0640 chain lacks."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    chain = destination / "ascmhl" / "ascmhl_chain.xml"
+    chain.chmod(0o640)
+    recorded = []
+    real = os.open
+
+    def spy(name, flags, mode=0o777, **kwargs):
+        descriptor = real(name, flags, mode, **kwargs)
+        if str(name).endswith(".tmp"):
+            recorded.append(stat.S_IMODE(os.fstat(descriptor).st_mode))
+        return descriptor
+
+    monkeypatch.setattr(ascmhl.os, "open", spy)
+    previous = os.umask(0o000)
+    try:
+        ascmhl.update_chain(destination)
+    finally:
+        os.umask(previous)
+    assert len(recorded) == 1
+    assert recorded[0] & ~0o640 == 0
+    assert stat.S_IMODE(chain.stat().st_mode) == 0o640
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 def test_a_new_chain_gets_the_mode_the_umask_gives(tmp_path: Path):
     _jobs, destination = _write_generations(tmp_path, 1)
     chain = destination / "ascmhl" / "ascmhl_chain.xml"
@@ -582,18 +612,113 @@ def test_updating_the_chain_keeps_its_file_specific_access_rules(tmp_path: Path)
     assert len(names) == 2
 
 
+def _sddl(path: Path, scratch: Path) -> str:
+    """The SDDL of `path` as `icacls /save` writes it (UTF-16), which holds in
+    any display language."""
+    saved = scratch / f"acl-{secrets.token_hex(4)}.txt"
+    subprocess.run(["icacls", str(path), "/save", str(saved)],
+                   check=True, capture_output=True)
+    return saved.read_bytes().decode("utf-16")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS access rules are Windows-only")
+def test_the_staging_file_holds_the_chains_rules_not_its_folders(
+        tmp_path: Path, monkeypatch):
+    """The folder hands Everyone read down to new files; the chain is
+    protected and has no such rule. The staging file, which holds the new
+    chain's content, must not have it either, at the moment of promotion."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    for command in (
+            ["icacls", str(directory), "/grant", "*S-1-1-0:(OI)(R)"],
+            ["icacls", str(chain), "/inheritance:d"],
+            ["icacls", str(chain), "/remove", "*S-1-1-0"]):
+        try:
+            subprocess.run(command, check=True, capture_output=True)
+        except subprocess.CalledProcessError as exc:
+            pytest.skip(f"icacls failed: {exc.stdout!r} {exc.stderr!r}")
+    assert ";;;WD)" not in _sddl(chain, scratch)
+
+    staged = []
+    real = ascmhl._promote
+
+    def spy(temporary, path):
+        staged.append(_sddl(temporary, scratch))
+        return real(temporary, path)
+
+    monkeypatch.setattr(ascmhl, "_promote", spy)
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    assert not [f for f in job.report_failures if "ASC MHL chain" in f]
+    assert len(staged) == 1
+    assert ";;;WD)" not in staged[0], staged[0]
+    assert ";;;WD)" not in _sddl(chain, scratch)
+    names = [e.find(f"{{{ascmhl.DIRECTORY_NAMESPACE}}}path").text
+             for e in ET.parse(chain).getroot()]
+    assert len(names) == 2
+
+
+#: Length of `<root>\ascmhl\ascmhl_chain.xml` after the root folder's own name.
+_CHAIN_TAIL = len("\\ascmhl\\ascmhl_chain.xml")
+
+
+def _padding_lengths(current: int, target: int) -> list[int]:
+    """Name lengths (each 1 to 99) of nested folders that take a path of
+    `current` characters to exactly `target`. A folder costs 1 + its name, so
+    a gap of exactly 1 cannot be closed: the step before it is shortened by
+    one to leave 2. Raises ValueError when no combination reaches `target`."""
+    remaining = target - current
+    if remaining < 0 or remaining == 1:
+        raise ValueError(f"cannot pad {current} characters to {target}")
+    lengths = []
+    while remaining:
+        cost = min(100, remaining)
+        if remaining - cost == 1:
+            cost -= 1
+        lengths.append(cost - 1)
+        remaining -= cost
+    return lengths
+
+
+@pytest.mark.parametrize("start", range(0, 213))
+def test_the_padding_reaches_the_target_length_exactly(start: int):
+    target = 212
+    if target - start == 1:
+        with pytest.raises(ValueError):
+            _padding_lengths(start, target)
+        return
+    lengths = _padding_lengths(start, target)
+    assert start + sum(1 + n for n in lengths) == target
+    assert all(1 <= n <= 99 for n in lengths)
+
+
+def test_padding_that_is_already_too_long_is_refused():
+    with pytest.raises(ValueError):
+        _padding_lengths(213, 212)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the Windows path limit")
 def test_a_chain_whose_temporary_name_passes_the_path_limit_is_updated(
         tmp_path: Path):
     """The temporary name adds 21 characters; with the chain at 241 the
-    temporary path is 262, past MAX_PATH even though the chain fits."""
-    chain_tail = len("/ascmhl/ascmhl_chain.xml")
-    wanted = 241 - chain_tail            # length of the destination folder
-    deep = tmp_path
-    while wanted - len(str(deep)) > 1:
-        step = min(90, wanted - len(str(deep)) - 1)
-        deep = deep / ("d" * step)
-    destination = deep
+    temporary path is 262, past MAX_PATH even though the chain fits. The
+    destination is a folder named A001 (a short, fixed generation filename)
+    and its parent is padded so the chain path is exactly 241, whatever the
+    length of pytest's temp root."""
+    parent = tmp_path
+    try:
+        lengths = _padding_lengths(
+            len(str(parent)), 241 - _CHAIN_TAIL - len("\\A001"))
+    except ValueError:
+        pytest.skip(f"the temp root ({len(str(tmp_path))} characters) cannot "
+                    "be padded to a 241-character chain path")
+    for n in lengths:
+        parent = parent / ("d" * n)
+    destination = parent / "A001"
     assert len(str(destination / "ascmhl" / "ascmhl_chain.xml")) == 241
     source = tmp_path / "card"
     source.mkdir()
@@ -1181,6 +1306,42 @@ def test_a_replace_that_fails_part_way_leaves_the_old_chain_in_place(
     assert sorted(p.name for p in directory.iterdir()) == sorted(
         before_names + [manifest.name])
     assert any("ASC MHL chain" in failure for failure in job.report_failures)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="ReplaceFileW is Windows only")
+def test_a_failed_restore_of_the_backup_still_removes_the_staging_file(
+        tmp_path: Path, monkeypatch):
+    """ReplaceFileW fails with 1177 (the chain is at the backup name) and the
+    rename back fails too. The old chain stays at the backup name and the
+    message names it, but the complete staging copy must not be left beside
+    it."""
+    _jobs, destination = _write_generations(tmp_path, 1)
+    directory = destination / "ascmhl"
+    chain = directory / "ascmhl_chain.xml"
+    before = chain.read_bytes()
+
+    def behave(replaced, replacement, backup, flags, real):
+        os.replace(replaced, backup)
+        return 1177
+
+    _stand_in_for_replace_file(monkeypatch, behave)
+    real_replace = ascmhl.longpath.replace
+
+    def refuse_restore(source, target):
+        if str(source).endswith(".old"):
+            raise OSError("cannot restore")
+        real_replace(source, target)
+
+    monkeypatch.setattr(ascmhl.longpath, "replace", refuse_restore)
+    job, _ = _offload(tmp_path, {"a.mov": b"aaaa"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    failures = [f for f in job.report_failures if "ASC MHL chain" in f]
+    assert failures and ".old" in failures[0]
+    backups = [p for p in directory.iterdir() if p.name.endswith(".old")]
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == before
+    assert [p.name for p in directory.iterdir() if p.name.endswith(".tmp")] == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="ReplaceFileW is Windows only")

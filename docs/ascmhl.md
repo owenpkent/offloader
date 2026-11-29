@@ -116,13 +116,14 @@ The file is replaced atomically: the new chain is written to a uniquely named
 temporary file in the `ascmhl/` folder, created exclusively so that nothing
 already there is opened, followed or removed, and moved over the old one. A
 failed write (a full disk) leaves the existing chain exactly as it was, and
-only a temporary file this write created is cleaned up. On POSIX an existing
-chain's permission bits are applied to the temporary file before any content
-is written; a new one gets the ordinary creation mode. On Windows an existing
-chain is replaced with `ReplaceFileW`, which keeps the access rules set on the
-file itself (when the user may write the chain but not change its permissions,
-the update still goes through, without those rules, and a job warning says
-so). The replace is always given a backup name, so each failure it documents
+only a temporary file this write created is cleaned up. Over an existing
+chain the temporary file is created with that chain's permission bits (POSIX)
+or access rules (Windows) from the first open, so it is never more accessible
+than the chain it replaces; a new history's file gets the ordinary creation
+mode. On Windows the chain is then replaced with `ReplaceFileW`, which keeps
+the access rules set on the file itself (when the user may write the chain but
+not change its permissions, the update still goes through with the copy of
+the rules made when it began, and a job warning says so). The replace is always given a backup name, so each failure it documents
 leaves the old chain in place or puts it back. Long paths are handled:
 the temporary name is longer than the chain's, and it is opened through the
 extended-length form. A

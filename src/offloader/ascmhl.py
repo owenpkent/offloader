@@ -336,6 +336,11 @@ def _indent_and_write(element: ET.Element, path: Path) -> None:
     path.write_bytes(payload)
 
 
+_SE_FILE_OBJECT = 1
+_DACL_SECURITY_INFORMATION = 4
+_GENERIC_WRITE = 0x40000000
+_CREATE_NEW = 1
+_FILE_ATTRIBUTE_NORMAL = 0x80
 _ERROR_ACCESS_DENIED = 5
 #: `ReplaceFileW` could not move the replacement into place, and the file
 #: being replaced now sits at the backup name.
@@ -365,7 +370,8 @@ def _replace_file_windows(temporary: Path, path: Path) -> str | None:
     it. When the user may write the file but not change its permissions the
     first call is denied; it is then retried once, ignoring merge and ACL
     errors, so the update still goes through, and the returned warning says
-    the file's own rules were not carried over.
+    the replace could not merge the rules (the file still carries the copy
+    made when `_create_staging` created it).
 
     A backup name is always given. Without one, a failure part-way
     (`ERROR_UNABLE_TO_MOVE_REPLACEMENT`) leaves no chain at all; with one,
@@ -383,9 +389,10 @@ def _replace_file_windows(temporary: Path, path: Path) -> str | None:
     if error == _ERROR_ACCESS_DENIED:
         error = _replace_file_w(*names, _REPLACEFILE_IGNORE_ERRORS)
         warning = (
-            f"The access rules set on {path.name} itself could not be carried "
-            "over when it was updated (changing its permissions was denied); "
-            "it now has the rules its folder gives it.")
+            f"The access rules set on {path.name} itself could not be merged "
+            "by the replace when it was updated (changing its permissions was "
+            "denied); it carries the copy of those rules that was made when "
+            "the update began.")
     if error == _ERROR_UNABLE_TO_MOVE_REPLACEMENT_2:
         try:
             longpath.replace(backup, path)
@@ -413,6 +420,107 @@ def _promote(temporary: Path, path: Path) -> str | None:
     return None
 
 
+def _create_staging_windows(candidate: Path, chain: Path) -> int:
+    """Create `candidate` exclusively, holding the DACL of the existing `chain`
+    from the first open. Windows only.
+
+    The file's rules are those of the chain it will replace, not the ones its
+    folder would hand down, so it is never readable more widely than the
+    chain while it holds the chain's content. If the chain's rules cannot be
+    read this raises rather than creating an ordinary file, which is the
+    exposure this exists to close.
+    """
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", wintypes.DWORD),
+                    ("lpSecurityDescriptor", wintypes.LPVOID),
+                    ("bInheritHandle", wintypes.BOOL)]
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_security = advapi32.GetNamedSecurityInfoW
+    get_security.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+                             wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID,
+                             wintypes.LPVOID, wintypes.LPVOID]
+    get_security.restype = wintypes.DWORD
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.HANDLE]
+    create_file.restype = wintypes.HANDLE
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [wintypes.HLOCAL]
+    local_free.restype = wintypes.HLOCAL
+
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    error = get_security(longpath.extended(chain), _SE_FILE_OBJECT,
+                         _DACL_SECURITY_INFORMATION, None, None,
+                         ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    try:
+        attributes = SecurityAttributes(
+            ctypes.sizeof(SecurityAttributes), descriptor.value, False)
+        handle = create_file(longpath.extended(candidate), _GENERIC_WRITE, 0,
+                             ctypes.byref(attributes), _CREATE_NEW,
+                             _FILE_ATTRIBUTE_NORMAL, None)
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        local_free(descriptor)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    except BaseException:
+        close_handle(handle)
+        longpath.unlink(candidate)
+        raise
+
+
+def _create_staging(candidate: Path, existing_chain: Path | None) -> int:
+    """Create the staging file exclusively and return its descriptor.
+
+    With an existing chain the file starts with that chain's access rules
+    (Windows DACL) or permission bits (POSIX), so at no moment is it more
+    accessible than the chain it will replace. Without one (a new history) it
+    is an ordinary create and takes what its folder and the umask give.
+    Raises `FileExistsError` when the name is taken.
+    """
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    if existing_chain is None:
+        return os.open(longpath.extended(candidate), flags, 0o666)
+    if os.name == "nt":
+        return _create_staging_windows(candidate, existing_chain)
+    mode = stat.S_IMODE(os.stat(existing_chain).st_mode)
+    # The chain's bits as the creation mode, so the file never has one the
+    # chain lacks; fchmod then makes them exact, as the umask may have
+    # removed some. Both happen while the file is still empty.
+    descriptor = os.open(longpath.extended(candidate), flags, mode)
+    try:
+        os.fchmod(descriptor, mode)
+    except BaseException:
+        os.close(descriptor)
+        longpath.unlink(candidate)  # created here, not yet handed back
+        raise
+    return descriptor
+
+
+def _discard(temporary: Path | None) -> None:
+    """Remove the staging file this call created, if it got as far as one."""
+    if temporary is not None:
+        try:
+            longpath.unlink(temporary)
+        except OSError:
+            pass
+
+
 def _replace_atomically(element: ET.Element, path: Path) -> str | None:
     """Write `element` over `path` so a failure leaves the old file as it was.
 
@@ -421,11 +529,13 @@ def _replace_atomically(element: ET.Element, path: Path) -> str | None:
     without following a symlink), so nothing that already exists, a clip or a
     link to one included, is ever opened, truncated or removed; only a
     temporary file this call created is unlinked. Its name does not match the
-    manifest pattern. It is created with the ordinary mode (`mkstemp` would
-    make it owner-only, locking other users of a shared volume out). On POSIX
-    an existing chain's permission bits are applied before the first byte is
-    written. On Windows an existing chain is replaced with `ReplaceFileW`,
-    which keeps its access rules. Every operation on the temporary file goes
+    manifest pattern. A new history's file is created with the ordinary mode
+    (`mkstemp` would make it owner-only, locking other users of a shared
+    volume out). Over an existing chain it is created with that chain's
+    permission bits (POSIX) or access rules (Windows) from the first open, so
+    it is never more accessible than the chain; see `_create_staging`. On
+    Windows the chain is then replaced with `ReplaceFileW`, which keeps its
+    access rules. Every operation on the temporary file goes
     through `longpath`, since its name is longer than the chain's.
 
     Returns a warning for the caller to pass on, or None.
@@ -434,14 +544,13 @@ def _replace_atomically(element: ET.Element, path: Path) -> str | None:
     try:
         payload = _serialise(element)
         path.parent.mkdir(parents=True, exist_ok=True)
-        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
-                 | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        existing = path if longpath.exists(path) else None
         descriptor = -1
         for attempt in range(5):
             candidate = path.with_name(
                 f"{path.name}.{secrets.token_hex(8)}.tmp")
             try:
-                descriptor = os.open(longpath.extended(candidate), flags, 0o666)
+                descriptor = _create_staging(candidate, existing)
             except FileExistsError:
                 if attempt == 4:
                     raise
@@ -449,25 +558,17 @@ def _replace_atomically(element: ET.Element, path: Path) -> str | None:
             temporary = candidate
             break
         with os.fdopen(descriptor, "wb") as stream:
-            if os.name == "posix":
-                try:
-                    mode = stat.S_IMODE(os.stat(path).st_mode)
-                except FileNotFoundError:
-                    mode = None  # new history: keep the creation mode
-                if mode is not None:
-                    # Before any content, so a 0600 chain never exists as a
-                    # copy under the default mode.
-                    os.fchmod(stream.fileno(), mode)
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         return _promote(temporary, path)
+    except ChainUpdateError:
+        # The replace failed and the old chain is where the message says; the
+        # staging file this call created is still ours to remove.
+        _discard(temporary)
+        raise
     except OSError as exc:
-        if temporary is not None:
-            try:
-                longpath.unlink(temporary)
-            except OSError:
-                pass
+        _discard(temporary)
         raise ChainUpdateError(
             f"could not write {path.name}, so the existing chain was kept "
             f"and the new generation was not recorded in it: {exc}") from exc

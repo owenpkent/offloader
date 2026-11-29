@@ -40,9 +40,10 @@ project uses [semantic versioning][semver].
   were, and a generation that is missing or no longer matches, or a missing
   chain (rebuilt), adds a job warning. The chain is replaced atomically through
   a uniquely named, exclusively created temporary file (nothing that already
-  exists is opened or removed), so a failed write keeps the old one. An
-  existing chain keeps its permission bits on POSIX (applied before any content
-  is written) and its access rules on Windows (when the user may not change
+  exists is opened or removed), so a failed write keeps the old one. The
+  temporary file is created with an existing chain's permission bits on POSIX
+  or access rules on Windows from the first open, never wider, and the chain
+  keeps them (on Windows, when the user may not change
   permissions the update still goes through without them, with a warning), and a chain path
   close to the Windows limit no longer fails on its longer temporary name. Sequence numbers never reuse a
   number the chain records, compared by value (`0002` is 2). A chain that cannot be read (left untouched) or written
