@@ -270,25 +270,36 @@ def test_a_manifest_for_a_different_destination_root_does_not_supersede(
     assert f"superseded by {rerun}" in out
 
 
-def _classic_manifest(path: Path, finished: str, entries: dict[str, str | None]) -> Path:
-    """A hand-written MHL 1.1 file, so the timestamps are exactly as given."""
+SAME = "2026-10-11T12:00:00+00:00"
+EARLIER = "2026-10-11T11:00:00+00:00"
+#: The source clip's modification date, as the writer records it per entry.
+SHOT = "2026-10-10T09:30:00+00:00"
+
+
+def _classic_manifest(path: Path, finished: str, entries: dict[str, str | None],
+                      *, size: int | None = 3000, modified: str | None = SHOT,
+                      name: str | None = None) -> Path:
+    """A hand-written MHL 1.1 file, so the timestamps are exactly as given.
+
+    Every entry records `size` and `modified` as the source file's, which is
+    what the real writer does; `None` leaves the element out."""
     tag = get_algorithm("xxh3-64").mhl_tag
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = "".join(
         f"<hash><file>{relative}</file>"
+        + (f"<size>{size}</size>" if size is not None else "")
+        + (f"<lastmodificationdate>{modified}</lastmodificationdate>"
+           if modified is not None else "")
         + (f"<{tag}>{digest}</{tag}>" if digest else "")
         + "</hash>"
         for relative, digest in entries.items())
+    job = f"<name>{name}</name>" if name is not None else ""
     path.write_text(
         '<?xml version="1.0" encoding="UTF-8"?><hashlist version="1.1">'
-        f"<creatorinfo><startdate>{finished}</startdate>"
+        f"<creatorinfo>{job}<startdate>{finished}</startdate>"
         f"<finishdate>{finished}</finishdate></creatorinfo>{rows}</hashlist>",
         encoding="utf-8")
     return path
-
-
-SAME = "2026-10-11T12:00:00+00:00"
-EARLIER = "2026-10-11T11:00:00+00:00"
 
 
 @pytest.mark.parametrize(
@@ -836,3 +847,122 @@ def test_a_folder_marker_is_not_superseded_while_something_under_it_is_unresolve
     report = _report_for(verify.verify_tree(dest), first)
     assert not report.passed
     assert not report.superseded
+
+
+# --------------- P1: a later job answers only its own card's unhashed entries
+
+
+def test_a_different_cards_clip_at_the_same_path_does_not_supersede(
+        tmp_path, monkeypatch, capsys):
+    """Card A001's clip failed to read, so its manifest lists it unhashed. Card
+    A002, offloaded into the same root under the same job name, has its own
+    clip at the same relative path, of the same size. Its manifest used to
+    answer A001's entry, and the tree read VERIFIED with A001's clip never
+    copied."""
+    first_card = _card(tmp_path, {"Clips/C0001.MXF": os.urandom(4000),
+                                  "Clips/C0002.MXF": os.urandom(3000)})
+    dest = tmp_path / "dst"
+    with monkeypatch.context() as patch:
+        _fail_reads_of(patch, "C0001.MXF")
+        assert _offload("--source", str(first_card), "--dest", str(dest),
+                        "--report", "mhl") == 1
+    second_card = _card(tmp_path, {"Clips/C0001.MXF": os.urandom(4000)},
+                        name="A002")
+    clip = second_card / "Clips" / "C0001.MXF"
+    shot = (first_card / "Clips" / "C0001.MXF").stat().st_mtime
+    os.utime(clip, (shot + 3600, shot + 3600))
+    assert _offload("--source", str(second_card), "--dest", str(dest),
+                    "--report", "mhl", "--name", "A001") == 0
+    capsys.readouterr()
+
+    first = dest / "A001_Reports" / "JobReport.mhl"
+    report = _report_for(verify.verify_tree(dest), first)
+    assert [(v.path.name, v.result) for v in report.failures] == [
+        ("C0001.MXF", verify.EntryResult.NO_CHECKSUM)]
+    assert not report.superseded
+    assert cli.main(["verify", str(dest), "--quiet"]) == 1
+    assert "do not erase" in capsys.readouterr().out
+
+
+# The older entry has no hash; the newer one hashed the file and it matched.
+# Only the recorded size and source modification date differ between cases.
+OFFSET = "2026-10-10T11:30:00+02:00"     # SHOT, written with another offset
+NAIVE = "2026-10-10T09:30:00"            # SHOT's wall clock, no offset
+
+
+@pytest.mark.parametrize(
+    "older_size, older_modified, newer_size, newer_modified, passes",
+    [
+        (3000, SHOT, 3000, SHOT, True),
+        (3000, SHOT, 3000, OFFSET, True),
+        (3000, SHOT, 3001, SHOT, False),
+        (3000, SHOT, 3000, "2026-10-10T09:30:02+00:00", False),
+        (3000, SHOT, 3000, NAIVE, False),
+        (None, SHOT, 3000, SHOT, False),
+        (3000, None, 3000, SHOT, False),
+        (3000, SHOT, None, SHOT, False),
+        (3000, SHOT, 3000, None, False),
+        (3000, "not a date", 3000, "not a date", False),
+    ])
+def test_an_unhashed_entry_is_superseded_only_by_the_same_source_file(
+        tmp_path, older_size, older_modified, newer_size, newer_modified, passes):
+    dest = tmp_path / "dst"
+    clip = dest / "Clips" / "C0001.MXF"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(os.urandom(3000))
+    relative = "../Clips/C0001.MXF"
+    older = _classic_manifest(dest / "A001_Reports" / "JobReport.mhl", EARLIER,
+                              {relative: None}, size=older_size,
+                              modified=older_modified, name="A001")
+    _classic_manifest(dest / "A002_Reports" / "JobReport.mhl", SAME,
+                      {relative: hash_file(clip, "xxh3-64")}, size=newer_size,
+                      modified=newer_modified, name="A002")
+
+    report = _report_for(verify.verify_tree(dest), older)
+    assert report.passed is passes
+    assert bool(report.superseded) is passes
+
+
+@pytest.mark.parametrize(
+    "older_name, newer_name, passes",
+    [
+        ("A001", "A001", True),
+        ("A001", "a001", True),
+        ("A001", "A001-2", True),        # the suffix a taken name gets
+        ("A001-3", "A001", True),
+        ("A001", "A002", False),
+        ("A001", "A001-1", False),       # never appended, so a different name
+        (None, "A001", False),
+        ("A001", None, False),
+        ("", "", False),
+    ])
+def test_a_folder_marker_is_superseded_only_by_the_same_job(
+        tmp_path, older_name, newer_name, passes):
+    """A folder marker records no size or date, so nothing in the entry ties
+    it to one card. Any later job listing matched files under the folder used
+    to clear it."""
+    dest = tmp_path / "dst"
+    clip = dest / "Alias" / "C002.mov"
+    clip.parent.mkdir(parents=True)
+    clip.write_bytes(os.urandom(3000))
+    older = _classic_manifest(dest / "A001_Reports" / "JobReport.mhl", EARLIER,
+                              {"../Alias": None}, size=None, modified=None,
+                              name=older_name)
+    _classic_manifest(dest / "B001_Reports" / "JobReport.mhl", SAME,
+                      {"../Alias/C002.mov": hash_file(clip, "xxh3-64")},
+                      name=newer_name)
+
+    report = _report_for(verify.verify_tree(dest), older)
+    assert report.passed is passes
+    assert [v.path.name for v in report.superseded] == (["Alias"] if passes else [])
+
+
+def test_the_job_name_comes_from_a_classic_manifest_and_never_from_ascmhl(
+        tmp_path):
+    card = _card(tmp_path, {"C001.mov": os.urandom(2000)})
+    dest = tmp_path / "dst"
+    job = engine.run(card, _options(dest, algorithm="xxh64"))
+    classic = write_mhl(job, dest / "A001_Reports" / "JobReport.mhl")
+    history = ascmhl.write_manifest(job, dest)
+    assert verify.verify_manifest(classic).job_name == "A001"
+    assert verify.verify_manifest(history).job_name is None

@@ -211,23 +211,43 @@ Every file the job scanned is now listed for each destination:
 An unhashed entry has nothing to pass against, so on its own it keeps failing.
 After a failed run has been resumed, its manifest still lists the files it could
 not read. When `verify` checks a folder, such an entry is **superseded** if a
-newer manifest for the same destination root lists the same path with a hash
-and that file matches it now. The entry is printed as `superseded by
-<manifest>`, not dropped, and the older manifest passes only if nothing else in
-it failed.
+newer manifest for the same destination root lists the same path with a hash,
+that file matches it now, and both entries record the same size and the same
+last-modification date. The entry is printed as `superseded by <manifest>`, not
+dropped, and the older manifest passes only if nothing else in it failed.
 
 Supersession runs one way only:
 
 - Only an entry with no hash can be superseded. A hashed entry is never
   answered by a later manifest, so a copy corrupted since an earlier run still
   fails on that run's manifest, whatever a later run recorded.
+- The size and date must agree because a path alone does not say which card a
+  file came from. Both are the *source* file's, so a rerun of the same card
+  records the same pair. Card A002 offloaded into the same root after card
+  A001 failed has its own `Clips/C0001.MXF`; without the check its manifest
+  answered A001's unhashed entry, and the tree read VERIFIED with A001's clip
+  never copied. Dates are compared as instants, so the same moment written
+  with a different UTC offset (MHL 1.1 writes local time, ASC MHL writes UTC)
+  matches, and a date with an offset never matches one without. An entry that
+  records no size or no date, on either side, is not superseded. A file a
+  cancelled job never reached is recorded that way, so the cancelled job's
+  manifest keeps failing `verify` on the folder even after a rerun copied the
+  file; check the rerun's manifest on its own, by file.
 - A folder marker (a source folder that could not be listed, or a skipped
   link, recorded as one unhashed entry at the folder's path) is superseded by a
   newer manifest for the same destination root when that manifest lists at
-  least one hashed file under the folder and every entry it lists under the
-  folder matched. Any unhashed, missing, mismatched or unreadable entry under
-  the folder keeps the marker failing: a rerun lists the files inside a folder,
-  never the folder itself, so exact-path matching could never clear it.
+  least one hashed file under the folder, every entry it lists under the
+  folder matched, and both manifests name the same job. Any unhashed, missing,
+  mismatched or unreadable entry under the folder keeps the marker failing: a
+  rerun lists the files inside a folder, never the folder itself, so
+  exact-path matching could never clear it. A marker records no size or date,
+  so the job name (MHL 1.1 `creatorinfo/name`) is what ties the rerun to the
+  card. Names are compared ignoring case and the `-2`, `-3` suffix the queue
+  adds to a name already taken. ASC MHL records no job name, so a marker in an
+  ASC MHL history is never superseded. **Limit:** two different cards given
+  the same job name (a naming template without `{card}`, or `--name` reused)
+  still clear each other's folder markers; file entries are protected by
+  their size and date.
 - Only a hashed entry that matched can supersede. A later run that could not
   read the file lists it unhashed, and that entry fails on its own.
 - "Newer" is the manifest's own recorded time (MHL 1.1 `finishdate`, ASC MHL

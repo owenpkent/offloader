@@ -27,6 +27,14 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A different card's manifest could clear a failed card's entry.** When
+  card A001 failed a clip and card A002 was offloaded into the same root,
+  A002's clip at the same relative path superseded A001's unhashed entry and
+  `verify` passed with A001's clip never copied. An unhashed entry is now
+  superseded only when both entries record the same source size and
+  modification date. A folder marker, which records neither, is superseded
+  only by a manifest naming the same job; ASC MHL records no job name, so
+  its markers are never superseded.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

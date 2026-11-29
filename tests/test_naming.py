@@ -46,6 +46,18 @@ def test_collision_without_index_gets_a_suffix():
     assert naming.build("{card}", card, when=WHEN, taken=["A001", "A001-2"]) == "A001-3"
 
 
+def test_base_name_removes_exactly_the_suffix_build_appends():
+    taken: list[str] = []
+    for _ in range(3):
+        name = naming.build("{card}", Path("A001"), when=WHEN, taken=taken)
+        assert naming.base_name(name) == "A001"
+        taken.append(name)
+    assert naming.base_name("A001-1") == "A001-1"
+    assert naming.base_name("A001-0") == "A001-0"
+    assert naming.base_name("Roll_003") == "Roll_003"
+    assert naming.base_name("-2") == "-2"
+
+
 def test_collision_check_is_case_insensitive():
     # Windows and exFAT both fold case; two jobs must not share a report folder.
     assert naming.build("{card}", Path("A001"), when=WHEN, taken=["a001"]) == "A001-2"

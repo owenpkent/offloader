@@ -109,3 +109,22 @@ def build(template: str, source: Path, *, volume_label: str | None = None,
         if candidate.casefold() not in used:
             return candidate
     raise AssertionError("unreachable: more candidates than taken names")
+
+
+#: The `-2`, `-3` suffix `build` appends to a name that is already taken.
+_TAKEN_SUFFIX = re.compile(r"^(?P<base>.+)-(?P<number>[0-9]+)$")
+
+
+def base_name(name: str) -> str:
+    """`name` without the suffix `build` appends when the name is taken.
+
+    Two queue entries for the same card come out as `A001` and `A001-2`, and
+    they are still the same job as far as the card is concerned. Only a
+    number from 2 up is removed, since `build` never appends `-1` or `-0`.
+    A name that genuinely ends in `-2` loses it too; nothing in the name can
+    tell the two apart.
+    """
+    match = _TAKEN_SUFFIX.match(name)
+    if match and int(match.group("number")) >= 2:
+        return match.group("base")
+    return name

@@ -252,8 +252,8 @@ destination, including any that failed (recorded with no checksum when none
 could be taken), so a destination missing a clip fails here; every manifest
 under the folder is checked, earlier runs' included. An entry a failed run could
 not hash is reported as superseded, and stops failing, once a newer manifest for
-the same destination lists that file with a hash that still matches; a hashed
-entry is never superseded. See
+the same destination lists that file with a hash that still matches and the
+same source size and modification date; a hashed entry is never superseded. See
 [`docs/data-safety.md`](docs/data-safety.md#a-manifest-lists-what-did-not-arrive).
 `--allow-cache` skips the page-cache eviction: faster, and may verify memory
 rather than the device.
