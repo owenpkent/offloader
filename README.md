@@ -125,6 +125,7 @@ offloader verify D:\video\080426\A001
 | `--paranoid` | read each source file twice and compare (offload only) |
 | `--retries N` | attempts on a transient error, for a failing read, a whole-file retry after a failed write, and a verify reread (default 3, 1 disables) |
 | `--retry-wait SECONDS` | pause before the first retry, backing off after (default 2) |
+| `--stall-after SECONDS` | report a source that stops delivering bytes without failing, as a hung network mount does (default 15, 0 disables) |
 | `--no-probe` | skip ffprobe metadata and thumbnails |
 | `--quiet` | suppress progress |
 
@@ -518,7 +519,9 @@ bound, and running two at once against the same bus makes both slower and the
 progress readout meaningless. Each row shows live throughput and ETA, and the
 transport controls pause, resume, cancel, reprioritise, and open the reports
 folder. Pause takes effect within one 8 MiB chunk; cancel deletes the partial
-destination file rather than leaving something that looks complete.
+destination file rather than leaving something that looks complete. A source
+that stops delivering bytes reads as `Stalled on …` with the time since the
+last one, rather than a throughput figure that has quietly stopped being true.
 
 Two guards run before anything is queued:
 
@@ -635,13 +638,13 @@ Full verification only when every present destination was hashed.
 
 ```sh
 pip install -e ".[dev]"
-pytest                      # 1330 tests, ~20s
+pytest                      # 1358 tests, ~20s
 pytest --fuzz               # same suite, 3000 examples per property (~3 min)
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-1330 tests at 88% line coverage. They cover formatting against the reference's
+1358 tests at 88% line coverage. They cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
