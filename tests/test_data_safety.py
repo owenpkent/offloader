@@ -840,3 +840,34 @@ def test_a_hostile_volume_label_becomes_one_folder_name(monkeypatch):
         assert not any(c in name for c in '\\/:'), name
         assert name not in (".", "..") and not name.endswith((".", " "))
         assert Path(name).name == name
+
+
+# ------------------------------------------------------- the reports folder
+
+
+def test_the_reports_folder_skips_a_copied_folder_differing_in_composition(
+        tmp_path: Path):
+    """Chosen by `os.path.normcase`, which folds case on Windows only and
+    composition nowhere. `Cafe\u0301_Reports` copied off a card and a job
+    named `Caf\u00e9` are one folder on APFS, which normalizes, so the new
+    reports would land in the copied folder."""
+    card = _tree(tmp_path / "card", {
+        "Clips/C001.mov": PAYLOAD,
+        "Cafe\u0301_Reports/JobReport.mhl": b"<hashlist>the shuttle's</hashlist>",
+    })
+    job = engine.run(card, _options(tmp_path, job_name="Caf\u00e9"))
+    assert job.report_dir_name == "Caf\u00e9_Reports-2"
+    assert any("Caf\u00e9_Reports-2" in w for w in job.warnings), job.warnings
+
+
+def test_the_reports_folder_skips_a_copied_folder_differing_in_case_on_posix(
+        tmp_path: Path, monkeypatch):
+    """On POSIX `normcase` is a no-op, so a copied `a001_Reports/` and a job
+    named `A001` shared one folder on APFS. Simulated here by giving
+    `normcase` its POSIX behaviour."""
+    card = tmp_path / "card"
+    files = [card / "a001_Reports" / "JobReport.mhl", card / "Clips" / "C001.mov"]
+    monkeypatch.setattr(os.path, "normcase", lambda path: os.fspath(path))
+    chosen = engine.choose_report_folder("A001", files, card, [tmp_path / "dest"],
+                                         preserve_structure=True)
+    assert chosen == "A001_Reports-2"

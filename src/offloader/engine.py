@@ -1949,11 +1949,14 @@ def choose_report_folder(name: str, files: Sequence[Path], source_root: Path,
                 first = source.name
         else:
             first = source.name
-        claimed.add(os.path.normcase(first))
+        # The collision check's key, not `normcase`, which is a no-op on
+        # POSIX: a copied `a001_Reports/` and a job named `A001` are one
+        # folder on APFS or exFAT, whatever the source volume thought.
+        claimed.add(_collision_key(Path(first)))
 
     base = f"{name}_Reports"
     candidate, number = base, 1
-    while (os.path.normcase(candidate) in claimed
+    while (_collision_key(Path(candidate)) in claimed
            or any(longpath.exists(Path(root) / candidate) for root in dest_roots)):
         number += 1
         candidate = f"{base}-{number}"

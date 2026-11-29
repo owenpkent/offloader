@@ -47,6 +47,11 @@ project uses [semantic versioning][semver].
   `<name>_Reports` unsanitized, so `..\..\X` or `a/b` wrote reports elsewhere
   and `a:b` failed on Windows. Every job name is now sanitized by the engine,
   with a warning when a typed name had to change.
+- **New reports could land in a copied reports folder on macOS.** The check
+  that keeps a job's reports out of a `<name>_Reports` folder being copied
+  compared names with `normcase`, which folds case on Windows only, so a
+  copied `a001_Reports/` and a job named `A001` shared one folder on APFS. It
+  now uses the flatten collision check's casefolded, NFC-normalized key.
 - **A timeline offload could call a partial cut complete.** With nothing to
   copy it printed "every reference is already here" and exited 0 while
   references were missing or ambiguous, and with gaps to copy it reported

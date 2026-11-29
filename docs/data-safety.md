@@ -306,7 +306,10 @@ Re-offloading a previous destination (a shuttle drive holding
 `A001/A001_Reports/`) used to write the new reports over the copied folder,
 replacing files the job had just certified, the shuttle's own manifest among
 them. The folder choice above covers that case too, with a warning naming the
-folder used.
+folder used. Copied folder names are compared casefolded and NFC-normalized on
+every platform, as the flatten collision check compares paths, because the
+destination may be case- or normalization-insensitive: a copied `a001_Reports/`
+and a job named `A001` are one folder on APFS.
 
 ## Other things that are guarded
 
