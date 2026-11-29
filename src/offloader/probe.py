@@ -21,8 +21,8 @@ from .util import format_clock, format_timecode
 MEDIA_EXTENSIONS = {
     ".mp4", ".mov", ".m4v", ".mxf", ".avi", ".mkv", ".mts", ".m2ts", ".mpg",
     ".mpeg", ".r3d", ".braw", ".ari", ".arx", ".dng", ".cine", ".crm", ".insv",
-    ".wav", ".aif", ".aiff", ".mp3", ".bwf",
-}
+    ".wav", ".aif", ".aiff", ".mp3",
+} | ixml.WAV_SUFFIXES
 
 _VIDEO_CODECS = {
     "h264": "H264/AVC",

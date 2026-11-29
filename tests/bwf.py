@@ -71,7 +71,8 @@ def _chunk(identifier: bytes, payload: bytes) -> bytes:
 
 def bext_chunk(*, description="", originator="Sound Devices 833",
                originator_reference="", origination_date="2026-08-22",
-               origination_time="10:00:00", time_reference=1_728_000_000) -> bytes:
+               origination_time="10:00:00", time_reference=1_728_000_000,
+               coding_history="") -> bytes:
     payload = (
         description.encode("ascii", "replace").ljust(256, NUL)[:256]
         + originator.encode("ascii", "replace").ljust(32, NUL)[:32]
@@ -81,6 +82,7 @@ def bext_chunk(*, description="", originator="Sound Devices 833",
         + struct.pack("<Q", time_reference)
         + struct.pack("<H", 1)
         + bytes(254)                     # UMID, then reserved
+        + coding_history.encode("ascii", "replace")
     )
     return _chunk(b"bext", payload)
 
