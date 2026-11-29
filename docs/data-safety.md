@@ -284,7 +284,7 @@ Everything above compares the destination against the source's checksum. That
 checksum is computed from whatever the read returned, so a read that hands back
 wrong bytes *without raising* produces a destination which faithfully matches a
 corrupted source, and verifies clean at every level: file hashes, directory
-hashes, read-back off the platter, all of it. The copy is a perfect reproduction
+hashes, read-back after cache eviction, all of it. The copy is a perfect reproduction
 of something that was never on the card.
 
 Nothing detects that except reading the source again:
