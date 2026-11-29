@@ -26,7 +26,7 @@ from offloader.gui.queue_view import QueuePanel  # noqa: E402
 from offloader.gui.simple_mode import SimpleModePanel  # noqa: E402
 from offloader.gui.widgets import DestinationList, SourceDropZone  # noqa: E402
 from offloader.gui.worker import JobState, QueueController  # noqa: E402
-from offloader.models import VerificationMode  # noqa: E402
+from offloader.models import Profile, VerificationMode  # noqa: E402
 from offloader.presets import Preset, PresetStore  # noqa: E402
 
 
@@ -572,3 +572,16 @@ def test_enqueue_of_a_named_folder_never_queries_the_volume(
 
     assert item.name == source_tree.name
     assert calls == []
+
+
+def test_proxies_checkbox_is_disabled_under_the_data_profile(qapp, tmp_path):
+    panel = SimpleModePanel()
+    panel._profile.setCurrentIndex(panel._profile.findData(Profile.DATA.value))
+    assert not panel._proxies_first.isEnabled()
+    panel._profile.setCurrentIndex(panel._profile.findData(Profile.MEDIA.value))
+    assert panel._proxies_first.isEnabled()
+
+    editor = PresetEditor(Preset(name="d", profile=Profile.DATA))
+    assert not editor._proxies_first.isEnabled()
+    editor._profile.setCurrentIndex(editor._profile.findData(Profile.MEDIA.value))
+    assert editor._proxies_first.isEnabled()

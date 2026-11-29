@@ -813,7 +813,10 @@ def run(source_root: Path, options: OffloadOptions,
     # `files` stays the tree order the card is laid out in and remains the
     # authority on what the job contains; `transfer` is only the sequence the
     # bytes move in. job.files is put back into `files` order before returning.
-    transfer = order_for_transfer(files, source_root, options.proxies_first)
+    # Proxies are a camera-card idea; a generic data tree keeps its tree order.
+    transfer = order_for_transfer(
+        files, source_root,
+        options.proxies_first and options.profile.probes_media)
 
     host = sysinfo.collect()
     job = Job(
