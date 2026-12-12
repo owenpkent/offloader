@@ -100,6 +100,11 @@ offloader verify D:\video\080426\A001
 
 ### `offload` and `report`
 
+`report` describes a folder that is already offloaded: its `--source` is that
+folder and `--dest` is optional. It takes the flags below except `--timeline`,
+`--verify`, `--skip-existing`, `--control-file`, `--proxies-first`,
+`--originals-first`, `--replace-existing` and `--paranoid`.
+
 | Flag | Meaning |
 | --- | --- |
 | `--source PATH` | card or folder to offload |
@@ -121,8 +126,8 @@ offloader verify D:\video\080426\A001
 | `--control-file PATH` | make the job pausable from another terminal; see [Pausing a running job](#pausing-a-running-job) |
 | `--proxies-first` | copy the camera's proxy folders before the originals (default) |
 | `--originals-first` | copy in plain tree order instead |
-| `--replace-existing` | let a copy replace an existing destination file whose content differs; by default that file is kept and the copy fails (offload only; in the app, *Replace existing files whose content differs* under Options) |
-| `--paranoid` | read each source file twice and compare (offload only) |
+| `--replace-existing` | let a copy replace an existing destination file whose content differs; by default that file is kept and the copy fails (offload only; in the app, *Replace existing files whose content differs* under Options). On Windows a read-only file with different content is left alone even with this flag, and that copy fails |
+| `--paranoid` | read each source file twice and compare (offload only; dropped with `--hash none`, which leaves nothing to compare) |
 | `--retries N` | attempts on a transient error, for a failing read, a whole-file retry after a failed write, and a verify reread (default 3, 1 disables) |
 | `--retry-wait SECONDS` | pause before the first retry, backing off after (default 2) |
 | `--no-probe` | skip ffprobe metadata and thumbnails |
@@ -165,8 +170,8 @@ the file still in flight; resumed, it carries on from that chunk rather than
 restarting the file. A cancel keeps every finished file and discards the one in
 flight, which never had its real name.
 
-The file holds one word: `run`, `pause` or `cancel`, as UTF-8, or as UTF-16
-with a byte-order mark, which is what Windows PowerShell's
+The file holds one word: `run`, `pause` or `cancel`, as UTF-8 (with or without a
+byte-order mark), or as UTF-16 with a byte-order mark, which is what Windows PowerShell's
 `echo pause > job.control` writes. Deleting it releases the
 job. **Anything else is "no opinion" and leaves the job exactly as it is**:
 empty, garbled, half-written, or momentarily unreadable because another process
@@ -280,6 +285,10 @@ destination, which is why it is the default. The cost is one extra read of
 each copy at the destination's own speed: a fast SSD destination adds a few
 percent to the job, a spinning disk can approach doubling it. `source-only`
 is there for the run that is racing a deadline.
+
+With `--hash none` there is no checksum to compare, so every mode runs as
+`none`: the files and the job are reported as Copied, never Verified, and a
+warning says so.
 
 `--paranoid` is orthogonal to all three. Every mode above compares against the
 source's checksum, which is computed from whatever the read returned, so a read
@@ -522,6 +531,11 @@ transport controls pause, resume, cancel, reprioritise, and open the reports
 folder. Pause takes effect within one 8 MiB chunk; cancel deletes the partial
 destination file rather than leaving something that looks complete.
 
+Closing the window during an offload cancels the job, waits for the copy to
+stop, and then closes by itself. Closing it again offers to quit at once; that
+can leave a `.offloader-partial` staging file at the destination, never a
+damaged finished copy.
+
 Two guards run before anything is queued:
 
 - **Duplicate offload protection.** The source's name and its file listing (names
@@ -533,8 +547,12 @@ Two guards run before anything is queued:
   outright; one without room prompts before queueing.
 
 Presets, history and settings live in `%APPDATA%\Offloader` (or
-`~/.config/offloader`). A corrupt config file is treated as an empty one — it
-must never stand between someone and their card.
+`~/.config/offloader`). A config file must never stand between someone and
+their card, so the app opens whatever state they are in. A corrupt
+`settings.json` is treated as an empty one. A `presets.json` that cannot be
+read is kept as it is and the built-in presets are shown; the next save moves
+it aside to `presets.json.bak` (then `.bak2`, `.bak3`, never replacing an
+earlier one) and writes nothing if it cannot be moved.
 
 ## Data safety
 

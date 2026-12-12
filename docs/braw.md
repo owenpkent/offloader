@@ -68,8 +68,9 @@ A001/Proxy/A001_08041254_C001.mp4      258 MB     <- same stem
 ```
 
 Matching is by stem across a set of candidate directories (`Proxy`, `proxy`,
-`Proxies`, beside the original), so it survives the usual naming variations. When
-no proxy exists the clip falls back to the placeholder icon rather than failing.
+`Proxies`, `proxies`, `PROXY`, or beside the original), so it survives the
+usual naming variations. When no proxy exists the clip falls back to the
+placeholder icon rather than failing.
 
 Because proxies are copied before the originals by default, the matching proxy
 is normally already on the destination by the time its clip is probed, so the
@@ -193,5 +194,6 @@ on it.
   information is a parse away.
 - **Spanned clips** (a single take split across files) are treated as separate
   files. Blackmagic does not normally span, but a very long take can.
-- **`.sidecar` files** are copied like any other file but are not linked to
-  their clip in the report, so a missing one is not flagged.
+- **`.sidecar` files** are linked to their clip by stem, and a clip that
+  copies while its sidecar does not is a job warning. A stem shared by two
+  clips in different folders is left unlinked, so that case is not flagged.
