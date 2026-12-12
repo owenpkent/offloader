@@ -311,7 +311,7 @@ def test_a_manifest_with_an_entity_declaration_is_refused(offloaded):
         f'{declaration}\n<!DOCTYPE hashlist [<!ENTITY boom "x">]>\n{body}',
         encoding="utf-8")
 
-    with pytest.raises(ET.ParseError, match="DOCTYPE or ENTITY"):
+    with pytest.raises(ET.ParseError, match="declares a DOCTYPE"):
         verify.verify_manifest(manifest)
     assert cli.main(["verify", str(destination), "--quiet"]) == 2
 
@@ -321,7 +321,7 @@ def test_a_utf16_manifest_cannot_hide_a_doctype(offloaded):
     manifest.write_bytes(
         '<!DOCTYPE hashlist [<!ENTITY a "b">]><hashlist/>'.encode("utf-16"))
 
-    with pytest.raises(ET.ParseError, match="DOCTYPE or ENTITY"):
+    with pytest.raises(ET.ParseError, match="declares a DOCTYPE"):
         verify.verify_manifest(manifest)
 
 

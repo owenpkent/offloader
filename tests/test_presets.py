@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -324,3 +325,91 @@ def test_replace_existing_survives_a_save_and_reload_and_defaults_off(tmp_path: 
     assert Preset(name="new").to_options().replace_existing is False
     # A preset written before the option existed still loads, refusing.
     assert Preset.from_dict({"name": "old"}).replace_existing is False
+
+
+def test_an_earlier_backup_is_never_overwritten(tmp_path: Path):
+    """The backup from last time is somebody's presets too."""
+    path = tmp_path / "presets.json"
+    path.write_bytes(b"{truncated, but it still names Precious")
+    _bak(path).write_bytes(b"an older backup")
+
+    PresetStore(path).add(Preset(name="New"))
+
+    assert _bak(path).read_bytes() == b"an older backup"
+    second = path.with_suffix(".json.bak2")
+    assert second.read_bytes() == b"{truncated, but it still names Precious"
+
+
+def test_nothing_is_written_when_the_file_cannot_be_moved_aside(
+        tmp_path: Path, monkeypatch):
+    """REGRESSION. A failed move was ignored and the file overwritten anyway,
+    which is the loss the backup exists to prevent."""
+    import offloader.presets as presets_module
+
+    path = tmp_path / "presets.json"
+    path.write_bytes(b"{truncated, but it still names Precious")
+    store = PresetStore(path)
+    real_replace = presets_module.os.replace
+
+    def held(source, target):
+        if Path(source) == path:
+            raise PermissionError("in use by another process")
+        real_replace(source, target)
+
+    monkeypatch.setattr(presets_module.os, "replace", held)
+    with pytest.raises(OSError):
+        store.add(Preset(name="New"))
+
+    assert path.read_bytes() == b"{truncated, but it still names Precious"
+
+
+def test_a_briefly_locked_file_is_read_on_the_next_attempt(
+        tmp_path: Path, monkeypatch):
+    path = tmp_path / "presets.json"
+    PresetStore(path).add(Preset(name="Precious"))
+    original = path.read_bytes()
+    real = Path.read_text
+    failures = [PermissionError("scanned by antivirus")]
+
+    def locked_once(self, *args, **kwargs):
+        if self == path and failures:
+            raise failures.pop()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked_once)
+    monkeypatch.setattr(PresetStore, "READ_RETRY_SECONDS", 0)
+    store = PresetStore(path)
+
+    assert "Precious" in store.names()
+    assert not store.kept_unreadable_file
+    assert path.read_bytes() == original
+
+
+def test_a_field_of_the_wrong_type_does_not_stop_the_app(tmp_path: Path):
+    """REGRESSION. `"logo": 5` reached `Path(5)` and raised out of the store,
+    so the window never opened."""
+    path = tmp_path / "presets.json"
+    path.write_text(json.dumps([{"name": "X", "logo": 5, "footer": ["a"]},
+                                {"name": "Good"}]), encoding="utf-8")
+
+    store = PresetStore(path)
+
+    assert store.names() == ["X", "Good"]
+    assert store.presets[0].logo is None
+
+
+def test_a_preset_that_cannot_be_built_is_skipped(tmp_path: Path, monkeypatch):
+    path = tmp_path / "presets.json"
+    path.write_text(json.dumps([{"name": "Bad"}, {"name": "Good"}]),
+                    encoding="utf-8")
+    real = Preset.from_dict.__func__
+
+    def picky(cls, data):
+        if data.get("name") == "Bad":
+            raise TypeError("a shape nobody anticipated")
+        return real(cls, data)
+
+    monkeypatch.setattr(Preset, "from_dict", classmethod(picky))
+
+    assert PresetStore(path).names() == ["Good"]
+

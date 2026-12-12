@@ -219,6 +219,10 @@ def test_non_ascii_ffprobe_output_is_decoded_as_utf8(tmp_path: Path, monkeypatch
     real_run = subprocess.run
 
     def run(argv, **kwargs):
+        # What the code leaves unsaid, a Windows machine decodes with its code
+        # page. Pinned here so the test means the same on every runner,
+        # including one in UTF-8 mode.
+        kwargs.setdefault("encoding", "cp1252")
         return real_run([sys.executable, str(script)], **kwargs)
 
     monkeypatch.setattr(probe, "ffprobe_path", lambda: "ffprobe")

@@ -41,13 +41,14 @@ project uses [semantic versioning][semver].
   alone and the file fails.
 - **`verify` skipped manifest entries that had no path.** A damaged manifest
   could report that every file matched. Such an entry now fails `verify`.
-- **Manifests were parsed without limits.** A manifest over 256 MiB, or one
-  declaring a `DOCTYPE` or `ENTITY`, is now refused as unreadable.
+- **Manifests were parsed without limits.** A manifest over 1 GiB, or one
+  declaring a `DOCTYPE`, is now refused as unreadable.
 - **`--hash c4` could not write an ASC MHL history.** Directory hashes
   treated the C4 ID as hexadecimal and the report failed every time.
 - **A rerun with a different checksum marked every file failed** in the ASC
-  MHL history, permanently. A hash format with no earlier value to compare
-  is now recorded as `original`.
+  MHL history, permanently. A hash format no earlier generation used for
+  the file is now recorded as `original`; one used further back is still
+  compared.
 - **A manifest could be left half-written.** ASC MHL generations and classic
   MHL manifests are now written to a staging file and renamed into place.
 - **Non-ASCII clip names lost their metadata and thumbnails on Windows.**
@@ -60,12 +61,14 @@ project uses [semantic versioning][semver].
   saved with a byte-order mark (UTF-8 or UTF-16) is now read.
 - **A transient read error could wipe saved presets.** An unreadable or
   malformed `presets.json` is no longer overwritten on load; it is kept, and
-  moved to `presets.json.bak` on the next save. Wrong-shaped `presets.json`
-  or `settings.json` no longer stops the app from opening.
+  moved to a backup (`presets.json.bak`, never replacing an earlier one) on
+  the next save. Wrong-shaped `presets.json` or `settings.json` no longer
+  stops the app from opening.
 - **A job with failed files that was then cancelled showed as Cancelled** in
   the app. It now shows as Failed, as the CLI already reported it.
 - **Quitting during an offload could tear down a copy mid-cancel.** The
   window now waits for the cancel to finish and then closes by itself.
+  Closing again offers to quit anyway.
 - **A different card's manifest could clear a failed card's entry.** When
   card A001 failed a clip and card A002 was offloaded into the same root,
   A002's clip at the same relative path superseded A001's unhashed entry and

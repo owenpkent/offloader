@@ -1319,22 +1319,37 @@ def _open_staging(target: Path):
         return longpath.open_binary(target, "wb")
 
 
-def _promote(partial: Path, target: Path, *, identical: bool) -> None:
+def _promote(partial: Path, target: Path, *,
+             identical: Callable[[], bool]) -> None:
     """Move a finished staging file to its final name.
 
     Windows refuses to replace a read-only file. When the copy already there
-    has been compared and holds the same content (`identical`), the attribute
-    is the only thing in the way, and replacing it changes nothing, so it is
-    cleared and the move retried. A read-only file whose content was not
-    compared is left alone and the copy fails: the attribute may be someone's
-    deliberate protection.
+    holds the same content, the attribute is the only thing in the way and
+    replacing it changes nothing, so it is cleared and the move retried.
+    `identical` answers that, and is only asked when it matters. A read-only
+    file with other content is left alone and the copy fails: the attribute
+    may be someone's deliberate protection. If the retry fails as well (the
+    file is open in another program, say) the attribute is put back.
+
+    POSIX replaces a file whatever its mode, so a refusal there is about the
+    folder and no attribute is touched.
     """
     try:
         longpath.replace(partial, target)
     except PermissionError:
-        if not (identical and _is_read_only(target) and _make_writable(target)):
+        if os.name != "nt" or not _is_read_only(target) or not identical():
             raise
-        longpath.replace(partial, target)
+        mode = longpath.stat(target).st_mode
+        if not _make_writable(target):
+            raise
+        try:
+            longpath.replace(partial, target)
+        except OSError:
+            try:
+                longpath.chmod(target, mode)
+            except OSError:
+                pass
+            raise
 
 
 def _assert_control_not_a_target(
@@ -1831,7 +1846,7 @@ def run(source_root: Path, options: OffloadOptions,
                 entry.destinations.append(destination)
                 continue
 
-            identical = False
+            compared = False
             if not options.replace_existing and longpath.exists(target):
                 # Staging protects an existing file from a copy that fails. This
                 # protects it from one that succeeds: a different card with the
@@ -1855,11 +1870,26 @@ def run(source_root: Path, options: OffloadOptions,
                     _discard([partial])
                     entry.destinations.append(destination)
                     continue
-                identical = True
+                compared = True
+
+            def identical(_target=target, _partial=partial,
+                          _compared=compared, _sum=src_sum) -> bool:
+                # Already established above, unless `replace_existing` skipped
+                # the comparison because the answer did not matter then.
+                return _compared or _existing_file_refusal(
+                    _target, _partial, _sum, options.algorithm,
+                    control) is None
 
             try:
                 # atomic within a filesystem
                 _promote(partial, target, identical=identical)
+            except JobCancelled:
+                # Raised while comparing a read-only copy. Nothing has been
+                # promoted, so this is a cancel during verification.
+                _cancel_unpromoted(entry, partials, dest_roots,
+                                   targets, position)
+                cancelled_in_verify = True
+                break
             except OSError as exc:
                 destination.status = FileStatus.FAILED
                 destination.error = f"could not put the file in place: {exc}"

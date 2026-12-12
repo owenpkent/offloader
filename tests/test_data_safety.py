@@ -1011,6 +1011,52 @@ def test_a_read_only_copy_with_other_content_is_not_forced(tmp_path: Path):
     assert _partials_under(tmp_path / "dest") == []
 
 
+def test_a_read_only_identical_copy_is_replaced_when_replacing_is_allowed(
+        tmp_path: Path):
+    """`replace_existing` skips the comparison, so the engine did not know the
+    read-only copy was identical and failed it. It now finds out."""
+    card = _card(tmp_path)
+    first = engine.run(card, _options(tmp_path))
+    copy = first.files[0].destinations[0].path
+    _set_read_only(copy)
+    try:
+        second = engine.run(card, _options(tmp_path, replace_existing=True))
+    finally:
+        _set_read_only(copy, False)
+
+    assert second.copy_status == "Verified", [
+        d.error for f in second.files for d in f.destinations]
+    assert copy.read_bytes() == PAYLOAD
+
+
+def test_a_promotion_that_still_fails_puts_the_read_only_attribute_back(
+        tmp_path: Path, monkeypatch):
+    """The copy may be open in another program. Clearing its protection and
+    then failing anyway must not leave it unprotected."""
+    card = _card(tmp_path)
+    first = engine.run(card, _options(tmp_path))
+    copy = first.files[0].destinations[0].path
+    _set_read_only(copy)
+    real_replace = engine.longpath.replace
+
+    def in_use(source, target):
+        if Path(target) == copy:
+            raise PermissionError(5, "Access is denied")
+        real_replace(source, target)
+
+    monkeypatch.setattr(engine.longpath, "replace", in_use)
+    try:
+        second = engine.run(card, _options(tmp_path))
+        still_read_only = not copy.stat().st_mode & stat.S_IWRITE
+    finally:
+        _set_read_only(copy, False)
+
+    assert second.copy_status == "Failed"
+    assert still_read_only
+    assert copy.read_bytes() == PAYLOAD
+    assert _partials_under(tmp_path / "dest") == []
+
+
 def test_a_read_only_leftover_staging_file_does_not_block_the_next_run(
         tmp_path: Path):
     """A run that died after mirroring a read-only clip's metadata left a

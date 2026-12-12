@@ -46,7 +46,7 @@ PLACEHOLDER_FILES = {
 
 
 def _offload(tmp_path: Path, files: dict[str, bytes], *, name: str = "A002R2EC",
-             algorithm: str = "xxh64"):
+             algorithm: str = "xxh64", replace_existing: bool = False):
     source = tmp_path / "card"
     for relative, payload in files.items():
         target = source / relative
@@ -56,7 +56,7 @@ def _offload(tmp_path: Path, files: dict[str, bytes], *, name: str = "A002R2EC",
     job = engine.run(source, engine.OffloadOptions(
         destinations=[destination], algorithm=algorithm,
         verification=VerificationMode.FULL, thumbnail_count=0,
-        extra_probe=False, job_name=name))
+        extra_probe=False, job_name=name, replace_existing=replace_existing))
     return job, destination
 
 
@@ -1790,10 +1790,32 @@ def test_the_same_algorithm_still_fails_on_a_mismatch(tmp_path: Path):
     job, destination = _offload(tmp_path, {"a.mov": b"aaaa"}, algorithm="md5")
     ascmhl.write_manifest(job, destination, when=WHEN)
 
-    job2, _ = _offload(tmp_path, {"a.mov": b"CHANGED"}, algorithm="md5")
+    # Replacing is allowed, so the copy itself succeeds and has a digest: the
+    # `failed` below is the comparison with the history, not a failed copy.
+    job2, _ = _offload(tmp_path, {"a.mov": b"CHANGED"}, algorithm="md5",
+                       replace_existing=True)
+    assert job2.copy_status == "Verified"
     second = ascmhl.write_manifest(job2, destination, when=WHEN)
 
     assert _actions(second)["a.mov"] == "failed"
+
+
+def test_a_format_used_two_generations_ago_is_still_compared(tmp_path: Path):
+    """A history that went xxh64, md5, xxh64 has an xxh64 value to hold the
+    third generation to. Looking only at the newest generation found none and
+    wrote `original` for a file whose content had changed."""
+    job, destination = _offload(tmp_path, {"a.mov": b"aaaa", "b.mov": b"bbbb"})
+    ascmhl.write_manifest(job, destination, when=WHEN)
+    job2, _ = _offload(tmp_path, {"a.mov": b"aaaa", "b.mov": b"bbbb"},
+                       algorithm="md5")
+    ascmhl.write_manifest(job2, destination, when=WHEN)
+
+    job3, _ = _offload(tmp_path, {"a.mov": b"AAAA", "b.mov": b"bbbb"},
+                       replace_existing=True)
+    assert job3.copy_status == "Verified"
+    third = ascmhl.write_manifest(job3, destination, when=WHEN)
+
+    assert _actions(third) == {"a.mov": "failed", "b.mov": "verified"}
 
 
 # ------------------------------------------------- bounded manifest reads
@@ -1808,4 +1830,32 @@ def test_read_manifest_hashes_treats_a_refused_manifest_as_unreadable(
 
     assert ascmhl.read_manifest_hashes(manifest) == {}
     with pytest.raises(ET.ParseError):
+        ascmhl.parse_manifest_xml(manifest)
+
+
+def test_the_word_doctype_in_a_comment_or_a_filename_is_not_a_doctype(
+        tmp_path: Path):
+    """The refusal comes from the parser, so text that merely mentions a
+    doctype is read as the text it is."""
+    manifest = tmp_path / "0001_x.mhl"
+    manifest.write_text(
+        '<?xml version="1.0"?><!-- <!DOCTYPE not one -->'
+        '<hashlist xmlns="urn:ASC:MHL:v2.0"><hashes><hash>'
+        '<path>notes &lt;!DOCTYPE&gt;.txt</path><md5>00</md5>'
+        '</hash></hashes></hashlist>', encoding="utf-8")
+
+    assert ascmhl.read_manifest_hashes(manifest) == {
+        "notes <!DOCTYPE>.txt": {"md5": "00"}}
+
+
+def test_a_manifest_is_read_in_pieces_up_to_the_limit(tmp_path: Path, monkeypatch):
+    manifest = tmp_path / "0001_x.mhl"
+    body = ('<?xml version="1.0"?><hashlist xmlns="urn:ASC:MHL:v2.0">'
+            + "<!-- padding -->" * 100 + "</hashlist>")
+    manifest.write_text(body, encoding="utf-8")
+
+    monkeypatch.setattr(ascmhl, "MAX_MANIFEST_BYTES", len(body))
+    assert ascmhl.parse_manifest_xml(manifest).tag.endswith("hashlist")
+    monkeypatch.setattr(ascmhl, "MAX_MANIFEST_BYTES", len(body) - 1)
+    with pytest.raises(ET.ParseError, match="larger than"):
         ascmhl.parse_manifest_xml(manifest)

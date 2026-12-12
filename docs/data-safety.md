@@ -163,8 +163,8 @@ reported as Verified on the strength of matching file sizes.
 ## Re-verifying later
 
 A manifest that cannot be trusted whole does not verify. An entry with no path
-fails `verify` (it is never skipped), and a manifest over 256 MiB or declaring a
-`DOCTYPE` or `ENTITY` is refused as unreadable. See "Reading manifests" in
+fails `verify` (it is never skipped), and a manifest over 1 GiB or declaring a
+`DOCTYPE` is refused as unreadable. See "Reading manifests" in
 [ascmhl.md](ascmhl.md).
 
 An offload verifies at the moment it happens. Bit rot, a failing drive, and a
@@ -479,8 +479,8 @@ and a job named `A001` are one folder on APFS.
 | Destination without room | Checked before queueing; prompts. |
 | Re-offloading a card already pulled | Fingerprinted by source name plus the listing's names and sizes, warned with the earlier job's name and date. Only successful offloads count. |
 | Card pulled mid-copy | `OSError` fails that file; the partial is deleted; other files are unaffected. |
-| Quit during an offload | Confirmed, then cancelled cleanly, partials removed. If the copy has not stopped within five seconds (a stalled drive, slow cleanup), the window stays open, says so, and closes by itself when the cancel has finished. |
-| Read-only (protected) clip | On Windows the read-only attribute is not carried onto the copy, so the next offload of the same card can replace it and a failed copy can be cleaned up. A read-only copy already at the destination is replaced only when its content is identical; one with different content is left alone and that file fails, even with `--replace-existing`. |
+| Quit during an offload | Confirmed, then cancelled cleanly, partials removed. If the copy has not stopped within five seconds (a stalled drive, slow cleanup), the window stays open, says so, and closes by itself when the cancel has finished. Closing again offers to quit anyway, for a read that never returns; a staging file may then be left behind, never a file under its final name. |
+| Read-only (protected) clip | On Windows the read-only attribute is not carried onto the copy, so the next offload of the same card can replace it and a failed copy can be cleaned up. A read-only copy already at the destination is replaced only when its content is identical; one with different content is left alone and that file fails, even with `--replace-existing`. If the replacement still fails (the copy is open in another program), the attribute is put back. |
 | Cancel | Deletes the in-flight partial rather than leaving plausible-looking media. Pause and cancel are also honoured during the `--paranoid` source reread and the full-verification destination reread, so a cancel there never promotes the file. A CLI job cancelled through `--control-file` exits 130, as Ctrl+C does, and its summary counts the files not attempted. |
 | Timeline offload with references it cannot supply | Missing, ambiguous, offline, unsupported and non-file references, and proxies whose frame counts could not be checked, are listed in the terminal and in the CSV, HTML and PDF reports; the job reads `Incomplete`, never `Verified`, and exits 4. See [timeline.md](timeline.md). |
 | `--control-file` pointing at real data | The control path is validated before anything is written. It may not be inside the source, alias selected timeline media or a destination root, be where a copy would land, or point (symlinks followed) at an existing file that is not empty or one of `run`, `pause`, `cancel`. A control file inside a destination root is allowed. Claiming never truncates anything that is not a control file; the job is refused with `UnsafeControlFile`. |

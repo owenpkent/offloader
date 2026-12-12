@@ -129,6 +129,8 @@ def test_non_ascii_ffmpeg_stderr_does_not_raise(tmp_path: Path, monkeypatch, cap
     captured: list[str | None] = []
 
     def run(argv, **kwargs):
+        # See test_probe: an unstated encoding is the Windows code page.
+        kwargs.setdefault("encoding", "cp1252")
         result = real_run([sys.executable, str(script)], **kwargs)
         captured.append(result.stderr)
         return result

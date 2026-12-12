@@ -276,26 +276,32 @@ too, rather than each having to rediscover it.
   file reads as a new `original` plus a missing old path.
 - **No flatten operation.** `process` is recorded as `transfer` for an offload;
   `in-place` and `flatten` are defined but only `transfer` is produced.
-- **A change of hash format starts over.** A generation is compared with the
-  newest earlier one in the current algorithm only. A file the earlier
-  generation hashed with another algorithm has nothing to compare, so it is
-  written `original`, not `failed`. That this is the action the spec intends for
-  a new format is not confirmed against the schema; it is the one that does not
-  record a false failure. A same-algorithm mismatch is still `failed`.
+- **A hash format new to a file is `original`.** A file is compared with the
+  newest earlier generation. When that generation hashed it in another format
+  only, the comparison goes back to the newest generation that used the
+  current one, so a history that went xxh64, md5, xxh64 still holds the third
+  generation to the first. When no generation used the current format there is
+  nothing to compare and the hash is written `original`, not `failed`. That
+  this is the action the spec intends for a new format is not confirmed against
+  the schema; it is the one that does not record a false failure. A mismatch in
+  the same format is still `failed`.
 - **One hash format per manifest.** The format allows several per file; this
   writes the job's algorithm.
 
 ## Reading manifests
 
 A manifest or chain file comes off removable media, so it is read through one
-bounded parser (`ascmhl.parse_manifest_xml`): a file over 256 MiB, or one that
-declares a `DOCTYPE` or `ENTITY`, is refused. A refusal behaves as a parse error
-does at each reader: `verify` reports the manifest as unreadable (exit 2),
-while the writer's reads of an earlier generation or the chain treat it as
-unreadable and never as absent. A manifest entry with no path is a failure in
-`verify`, never skipped. Generation and classic manifests are written to a
-staging file, flushed and renamed, so a failed write leaves no file under the
-final name.
+bounded parser (`ascmhl.parse_manifest_xml`): a file over 1 GiB, or one that
+declares a `DOCTYPE` (the only place an entity can be declared), is refused.
+An entry is about 300 bytes, so the limit is a manifest of roughly three and a
+half million files; a larger job's manifest is written but cannot be verified.
+A refusal behaves as a parse error does at each reader: `verify` reports the
+manifest as unreadable (exit 2). The writer is more forgiving, as it always
+was: an earlier generation it cannot read gives it no hashes to compare, so
+the new generation records its files as `original`. A manifest entry with no
+path is a failure in `verify`, never skipped. Generation and classic manifests
+are written to a staging file, flushed and renamed, so a failed write leaves
+no file under the final name.
 
 ## Sources
 

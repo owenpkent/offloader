@@ -54,10 +54,11 @@ ACTION_ORIGINAL = "original"
 ACTION_VERIFIED = "verified"
 ACTION_FAILED = "failed"
 
-#: The largest manifest or chain file read. A job of millions of files makes
-#: a manifest of tens of megabytes, so this is generous; it exists so a file on
-#: a removable card cannot make the reader allocate without limit.
-MAX_MANIFEST_BYTES = 256 * 1024 * 1024
+#: The largest manifest or chain file read. An entry is about 300 bytes with a
+#: realistic path, so this is a job of some three and a half million files; it
+#: exists so a file on a removable card cannot make the reader allocate without
+#: limit. The element tree costs several times the file's size in memory.
+MAX_MANIFEST_BYTES = 1024 * 1024 * 1024
 
 _MANIFEST_PATTERN = re.compile(r"^(\d{4,})_.*\.mhl$", re.IGNORECASE)
 
@@ -92,30 +93,39 @@ def parse_manifest_xml(path: Path | str) -> ET.Element:
 
     A manifest comes off removable media, and ElementTree expands internal
     entities, so a hand-made one could ask for gigabytes of nested entities.
-    No real MHL writer emits a doctype or an entity, so one is refused, as is a
-    file over `MAX_MANIFEST_BYTES`. A refusal raises `ET.ParseError`, exactly
-    what an unparseable file raises, so every caller treats it the way it
-    already treats a manifest it cannot read, and none mistakes it for an
-    absent one. `OSError` passes through as it always did.
+    An entity can only be declared inside a doctype and no real MHL writer
+    emits one, so a doctype is refused, as is a file over
+    `MAX_MANIFEST_BYTES`. A refusal raises `ET.ParseError`, exactly what an
+    unparseable file raises, so every caller treats it the way it already
+    treats a manifest it cannot read. `OSError` passes through as it always
+    did.
 
-    The scan ignores NUL bytes so a UTF-16 or UTF-32 document cannot hide the
-    markers from it.
+    The parser itself reports the doctype, before anything declared in it can
+    be used, so the check cannot be hidden by an encoding and is not fooled by
+    the word appearing in a comment or a filename.
     """
+    name = Path(path).name
+
+    class _Refusing(ET.TreeBuilder):
+        def doctype(self, *_declaration: object) -> None:
+            raise ET.ParseError(
+                f"{name} declares a DOCTYPE, which a manifest never needs; "
+                "it was not read")
+
+    parser = ET.XMLParser(target=_Refusing())
+    read = 0
     with open(path, "rb") as stream:
-        data = stream.read(MAX_MANIFEST_BYTES + 1)
-    if len(data) > MAX_MANIFEST_BYTES:
-        raise ET.ParseError(
-            f"{Path(path).name} is larger than the {MAX_MANIFEST_BYTES} byte "
-            "limit for a manifest and was not read")
-    # XML keywords are case-sensitive, so only this spelling declares anything;
-    # any other is a parse error below. No copy is made of an ordinary UTF-8
-    # manifest, which can be tens of megabytes.
-    scan = data.replace(b"\x00", b"") if b"\x00" in data else data
-    if b"<!DOCTYPE" in scan or b"<!ENTITY" in scan:
-        raise ET.ParseError(
-            f"{Path(path).name} declares a DOCTYPE or ENTITY, which a "
-            "manifest never needs; it was not read")
-    return ET.fromstring(data)
+        while True:
+            block = stream.read(1024 * 1024)
+            if not block:
+                break
+            read += len(block)
+            if read > MAX_MANIFEST_BYTES:
+                raise ET.ParseError(
+                    f"{name} is larger than the {MAX_MANIFEST_BYTES} byte "
+                    "limit for a manifest and was not read")
+            parser.feed(block)
+    return parser.close()
 
 
 def _utc(when: _dt.datetime | float) -> _dt.datetime:
@@ -368,9 +378,36 @@ def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
     return result
 
 
-def _previous_hashes(root: Path) -> dict[str, dict[str, str]]:
-    manifests = existing_manifests(root)
-    return read_manifest_hashes(manifests[-1]) if manifests else {}
+class _EarlierHashes:
+    """What the history already holds for the files a new generation lists.
+
+    A file is compared with the newest earlier generation. When that
+    generation hashed it in another format only, the comparison goes back to
+    the newest generation that did use this one: a history that went xxh64,
+    md5, xxh64 still has an xxh64 value to hold the third generation to, and
+    calling its hash `original` would pass a changed file. Older generations
+    are read only when that happens.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._manifests = existing_manifests(root)
+        self.newest: dict[str, dict[str, str]] = (
+            read_manifest_hashes(self._manifests[-1]) if self._manifests else {})
+        self._older: list[dict[str, dict[str, str]]] = []
+
+    def digest(self, key: str, tag: str) -> str | None:
+        """The newest earlier `tag` digest of `key`, or None when no
+        generation holds one."""
+        found = self.newest[key].get(tag)
+        if found is not None:
+            return found
+        for position, manifest in enumerate(reversed(self._manifests[:-1])):
+            if position == len(self._older):
+                self._older.append(read_manifest_hashes(manifest))
+            found = self._older[position].get(key, {}).get(tag)
+            if found is not None:
+                return found
+        return None
 
 
 # ------------------------------------------------------------------ writing
@@ -1084,7 +1121,8 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
     algorithm = get_algorithm(algorithm_key)
     tag = algorithm.mhl_tag or "xxh64"
 
-    previous = _previous_hashes(root)
+    history = _EarlierHashes(root)
+    previous = history.newest
     # rel, digest ("" when none was taken), size, mtime, action
     entries: list[tuple[Path, str, int | None, float | None, str]] = []
 
@@ -1114,13 +1152,12 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
             # Case-folded for hex, exact for C4: another tool's uppercase hex
             # describes the same bytes, and calling it a mismatch would write
             # a false failure permanently into the chain of custody.
-            earlier = previous[key].get(tag)
+            earlier = history.digest(key, tag)
             if earlier is None:
-                # The earlier generation hashed this file with another
-                # algorithm (or only with one this run does not use), so
-                # there is nothing here to compare. That is a first hash in
-                # this format, not a mismatch; calling it `failed` would
-                # write a false failure into the chain permanently.
+                # No generation hashed this file in this format, so there is
+                # nothing to compare. That is a first hash in the format, not
+                # a mismatch; calling it `failed` would write a false failure
+                # into the chain permanently.
                 action = ACTION_ORIGINAL
             else:
                 action = (ACTION_VERIFIED if compare(earlier, digest)

@@ -361,11 +361,20 @@ def test_close_waits_for_a_runner_that_will_not_stop(window, prompts, tmp_path,
     assert "close by itself" in window.statusBar().currentMessage()
     assert not window.presets.isEnabled() and not window.simple.isEnabled()
 
-    # A second click on close neither asks again nor connects a second time.
+    # Progress from the job being cancelled must not replace the explanation.
+    window._update_status()
+    assert "close by itself" in window.statusBar().currentMessage()
+
+    # A second click on close offers a way out, and "no" keeps waiting.
+    quits: list[bool] = []
+    monkeypatch.setattr(window, "_force_quit", lambda: quits.append(True))
+    prompts.answer(QMessageBox.No)
     again = QCloseEvent()
     window.closeEvent(again)
     assert not again.isAccepted()
-    assert len([s for s in prompts.seen if s[0] == "question"]) == 1
+    assert prompts.seen[-1][1].startswith("Still cancelling")
+    assert quits == []
+    assert len([s for s in prompts.seen if s[0] == "question"]) == 2
 
     # New work is refused while the cancel finishes.
     before = len(window.controller.items)
@@ -375,14 +384,66 @@ def test_close_waits_for_a_runner_that_will_not_stop(window, prompts, tmp_path,
 
     closed: list[bool] = []
     monkeypatch.setattr(window, "close", lambda: closed.append(True))
-    window.controller._runner = None          # what the finished slot does
-    window.controller.queueIdle.emit()
+    # The real chain: the thread's `finished` reaches this slot, which finds
+    # nothing it may start and announces the queue idle.
+    window.controller._on_runner_finished()
     window.controller.queueIdle.emit()
     assert closed == [True]
 
-    # The automatic close does not ask the question again.
+    # The automatic close does not ask anything again.
     prompts.answer(QMessageBox.No)
     final = QCloseEvent()
     window.closeEvent(final)
     assert final.isAccepted()
-    assert len([s for s in prompts.seen if s[0] == "question"]) == 1
+    assert len([s for s in prompts.seen if s[0] == "question"]) == 2
+
+
+def test_a_copy_that_never_stops_can_still_be_quit(window, prompts, tmp_path,
+                                                   monkeypatch):
+    """A read that never returns never finishes the runner. Without a way out
+    the window ignored every close and only the task manager ended it."""
+    from PySide6.QtGui import QCloseEvent
+
+    _queued_job(window, tmp_path)
+    prompts.answer(QMessageBox.Yes)
+    window.controller._runner = _StubRunner(stops=False)
+    window.closeEvent(QCloseEvent())
+
+    quits: list[bool] = []
+    monkeypatch.setattr(window, "_force_quit", lambda: quits.append(True))
+    window.closeEvent(QCloseEvent())
+    assert quits == [True]
+    assert "offloader-partial" in prompts.seen[-1][1]
+
+    window.controller._runner = None
+    window._closing_after_cancel = False
+
+
+def test_the_automatic_close_waits_for_an_alert_to_be_read(window, prompts,
+                                                           tmp_path, monkeypatch):
+    """The job being cancelled may end as Failed and raise its alert. Closing
+    from underneath it took the alert away before it could be read."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+
+    _queued_job(window, tmp_path)
+    prompts.answer(QMessageBox.Yes)
+    window.controller._runner = _StubRunner(stops=False)
+    window.closeEvent(QCloseEvent())
+
+    closed: list[bool] = []
+    later: list = []
+    alert = [object()]
+    monkeypatch.setattr(window, "close", lambda: closed.append(True))
+    monkeypatch.setattr(QApplication, "activeModalWidget",
+                        staticmethod(lambda: alert[0]))
+    monkeypatch.setattr(QTimer, "singleShot",
+                        staticmethod(lambda _ms, slot: later.append(slot)))
+
+    window.controller._on_runner_finished()
+    assert closed == [] and len(later) == 1
+
+    alert[0] = None
+    later.pop()()
+    assert closed == [True]

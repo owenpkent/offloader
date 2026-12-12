@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -219,7 +220,8 @@ class Preset:
             retry_attempts=as_int("retry_attempts", 3),
             retry_wait=as_float("retry_wait", 2.0),
             color=str(value("color", PRESET_COLORS[0])),
-            logo=Path(data["logo"]) if data.get("logo") else None,
+            logo=(Path(data["logo"])
+                  if isinstance(data.get("logo"), str) and data["logo"] else None),
             footer=data.get("footer"),
             use_count=as_int("use_count", 0),
             last_used=data.get("last_used"),
@@ -263,7 +265,7 @@ class PresetStore:
     def load(self) -> None:
         self._unloaded_file = False
         try:
-            text = self.path.read_text(encoding="utf-8")
+            text = self._read()
         except FileNotFoundError:
             self.presets = default_presets()
             self.save()
@@ -284,13 +286,38 @@ class PresetStore:
             return
         self.presets = presets
 
+    #: How often, and how far apart, a read that failed is tried again. A
+    #: virus scanner or a sync client holds a small file for milliseconds.
+    READ_ATTEMPTS = 3
+    READ_RETRY_SECONDS = 0.1
+
+    def _read(self) -> str:
+        for attempt in range(1, self.READ_ATTEMPTS + 1):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if attempt == self.READ_ATTEMPTS:
+                    raise
+                time.sleep(self.READ_RETRY_SECONDS)
+        raise AssertionError("unreachable")
+
     @staticmethod
     def _parse(payload: object) -> list[Preset] | None:
         """Presets from a decoded file, or None when it is not usable."""
         if not isinstance(payload, list):
             return None
-        presets = [Preset.from_dict(item) for item in payload
-                   if isinstance(item, dict)]
+        presets: list[Preset] = []
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            try:
+                presets.append(Preset.from_dict(item))
+            except Exception:            # noqa: BLE001 - one bad preset
+                # A field of a type nobody anticipated costs that preset, not
+                # the others and not the app.
+                continue
         if payload and not presets:
             return None
         return presets
@@ -299,11 +326,30 @@ class PresetStore:
         self.presets = default_presets()
         self._unloaded_file = True
 
+    @property
+    def kept_unreadable_file(self) -> bool:
+        """Whether a presets file is on disk that could not be loaded. It is
+        kept as it is until the next save moves it to a backup."""
+        return self._unloaded_file
+
+    def _backup_path(self) -> Path:
+        """A backup name nothing is using: an earlier backup is somebody's
+        presets too."""
+        candidate = self.path.with_suffix(self.path.suffix + ".bak")
+        number = 1
+        while candidate.exists():
+            number += 1
+            candidate = self.path.with_suffix(f"{self.path.suffix}.bak{number}")
+        return candidate
+
     def save(self) -> None:
         if self._unloaded_file:
+            # The file on disk was never loaded, so writing over it would
+            # destroy it. It is moved aside first, and if that cannot be done
+            # nothing is written: the caller sees the error instead.
             try:
-                os.replace(self.path, self.path.with_suffix(self.path.suffix + ".bak"))
-            except OSError:
+                os.replace(self.path, self._backup_path())
+            except FileNotFoundError:
                 pass
         write_json(self.path, [preset.to_dict() for preset in self.presets])
         self._unloaded_file = False
