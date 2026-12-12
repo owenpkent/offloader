@@ -24,7 +24,7 @@ Every hash carries an `action` saying what it *means*:
 
 | action | meaning |
 | --- | --- |
-| `original` | the first hash for this file anywhere in the history, or the first in a hash format the previous generation did not use for it |
+| `original` | the first hash for this file anywhere in the history, or the first in a hash format no earlier generation used for it |
 | `verified` | recomputed from the current copy and matched against a previous generation |
 | `failed` | recomputed and **did not** match a previous generation |
 
@@ -277,11 +277,12 @@ too, rather than each having to rediscover it.
 - **No flatten operation.** `process` is recorded as `transfer` for an offload;
   `in-place` and `flatten` are defined but only `transfer` is produced.
 - **A hash format new to a file is `original`.** A file is compared with the
-  newest earlier generation. When that generation hashed it in another format
-  only, the comparison goes back to the newest generation that used the
-  current one, so a history that went xxh64, md5, xxh64 still holds the third
-  generation to the first. When no generation used the current format there is
-  nothing to compare and the hash is written `original`, not `failed`. That
+  newest earlier generation that recorded it in the current format, however
+  far back that is. A history that went xxh64, md5, xxh64 still holds the third
+  generation to the first, and a card offloaded again into a root it shares
+  with another card is held to its own earlier generation, not passed over
+  because the newest one lists only the other card. When no generation used
+  the current format for the file there is nothing to compare and the hash is written `original`, not `failed`. That
   this is the action the spec intends for a new format is not confirmed against
   the schema; it is the one that does not record a false failure. A mismatch in
   the same format is still `failed`.

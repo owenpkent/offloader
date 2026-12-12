@@ -381,12 +381,13 @@ def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
 class _EarlierHashes:
     """What the history already holds for the files a new generation lists.
 
-    A file is compared with the newest earlier generation. When that
-    generation hashed it in another format only, the comparison goes back to
-    the newest generation that did use this one: a history that went xxh64,
-    md5, xxh64 still has an xxh64 value to hold the third generation to, and
-    calling its hash `original` would pass a changed file. Older generations
-    are read only when that happens.
+    A file is compared with the newest earlier generation that recorded it in
+    the format being written. The newest generation alone is not enough in
+    two ordinary cases, and calling the hash `original` in either would pass
+    a changed file: a history that went xxh64, md5, xxh64 still has an xxh64
+    value to hold the third generation to, and a root shared by two cards has
+    generations that do not list the other card's files at all. Older
+    generations are read only when the newest one does not settle it.
     """
 
     def __init__(self, root: Path) -> None:
@@ -398,7 +399,7 @@ class _EarlierHashes:
     def digest(self, key: str, tag: str) -> str | None:
         """The newest earlier `tag` digest of `key`, or None when no
         generation holds one."""
-        found = self.newest[key].get(tag)
+        found = self.newest.get(key, {}).get(tag)
         if found is not None:
             return found
         for position, manifest in enumerate(reversed(self._manifests[:-1])):
@@ -1122,7 +1123,6 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
     tag = algorithm.mhl_tag or "xxh64"
 
     history = _EarlierHashes(root)
-    previous = history.newest
     # rel, digest ("" when none was taken), size, mtime, action
     entries: list[tuple[Path, str, int | None, float | None, str]] = []
 
@@ -1148,22 +1148,22 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
         key = relative.as_posix()
         if row.failed or not digest:
             action = ACTION_FAILED
-        elif key in previous:
-            # Case-folded for hex, exact for C4: another tool's uppercase hex
-            # describes the same bytes, and calling it a mismatch would write
-            # a false failure permanently into the chain of custody.
+        else:
             earlier = history.digest(key, tag)
             if earlier is None:
-                # No generation hashed this file in this format, so there is
-                # nothing to compare. That is a first hash in the format, not
-                # a mismatch; calling it `failed` would write a false failure
+                # No generation holds this file in this format: it is new to
+                # the history, or new in the format. Either way there is
+                # nothing to compare, which is a first hash and not a
+                # mismatch; calling it `failed` would write a false failure
                 # into the chain permanently.
                 action = ACTION_ORIGINAL
             else:
+                # Case-folded for hex, exact for C4: another tool's uppercase
+                # hex describes the same bytes, and calling it a mismatch
+                # would write a false failure permanently into the chain of
+                # custody.
                 action = (ACTION_VERIFIED if compare(earlier, digest)
                           else ACTION_FAILED)
-        else:
-            action = ACTION_ORIGINAL
         entries.append((relative, digest, row.size, row.modified, action))
 
     manifest = ET.Element("hashlist", {"version": VERSION, "xmlns": NAMESPACE})

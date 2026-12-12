@@ -53,6 +53,12 @@ project uses [semantic versioning][semver].
   MHL manifests are now written to a staging file and renamed into place.
 - **Non-ASCII clip names lost their metadata and thumbnails on Windows.**
   ffprobe and ffmpeg output was decoded with the system code page.
+- **A card offloaded again into a folder shared with another card was not
+  compared with its own history.** The ASC MHL writer looked only at the
+  newest generation, which listed the other card, and recorded every file as
+  `original`: a changed file passed and an intact one was not marked
+  `verified`. Each file is now compared with the newest generation that
+  recorded it.
 - **A corrupt BRAW could ask for gigabytes of memory.** A `moov` atom
   claiming more than 64 MiB is treated as unreadable metadata.
 - **A percent sign in a bare timeline path was decoded.** Only `file:` URLs
@@ -61,8 +67,9 @@ project uses [semantic versioning][semver].
   saved with a byte-order mark (UTF-8 or UTF-16) is now read.
 - **A transient read error could wipe saved presets.** An unreadable or
   malformed `presets.json` is no longer overwritten on load; it is kept, and
-  moved to a backup (`presets.json.bak`, never replacing an earlier one) on
-  the next save. Wrong-shaped `presets.json` or `settings.json` no longer
+  moved to a backup on the next save (`presets.json.bak`, then `.bak2`,
+  `.bak3`, never replacing an earlier one); if it cannot be moved, nothing is
+  written, and the app says when it kept a file it could not read. Wrong-shaped `presets.json` or `settings.json` no longer
   stops the app from opening.
 - **A job with failed files that was then cancelled showed as Cancelled** in
   the app. It now shows as Failed, as the CLI already reported it.

@@ -1818,6 +1818,38 @@ def test_a_format_used_two_generations_ago_is_still_compared(tmp_path: Path):
     assert _actions(third) == {"a.mov": "failed", "b.mov": "verified"}
 
 
+@pytest.mark.parametrize("payload, action", [
+    (b"aaaa", "verified"),
+    (b"AAAA", "failed"),
+])
+def test_a_file_the_newest_generation_does_not_list_is_still_compared(
+        tmp_path: Path, payload: bytes, action: str):
+    """REGRESSION. A destination root shared by two cards has generations that
+    list one card's files only. Looking at the newest generation alone found
+    no record of the other card's clip, so offloading that card again wrote
+    `original` for it: a changed file passed, and an intact one lost its
+    `verified`."""
+    job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
+    first = ascmhl.write_manifest(job, destination, when=WHEN)
+    assert _actions(first) == {"a.mov": "original"}
+
+    other = tmp_path / "other_card"
+    other.mkdir()
+    (other / "b.mov").write_bytes(b"bbbb")
+    job2 = engine.run(other, engine.OffloadOptions(
+        destinations=[destination], algorithm="xxh64",
+        verification=VerificationMode.FULL, thumbnail_count=0,
+        extra_probe=False, job_name="B001"))
+    second = ascmhl.write_manifest(job2, destination, when=WHEN)
+    assert _actions(second) == {"b.mov": "original"}
+
+    job3, _ = _offload(tmp_path, {"a.mov": payload}, replace_existing=True)
+    assert job3.copy_status == "Verified"
+    third = ascmhl.write_manifest(job3, destination, when=WHEN)
+
+    assert _actions(third) == {"a.mov": action}
+
+
 # ------------------------------------------------- bounded manifest reads
 
 
