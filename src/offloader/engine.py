@@ -17,6 +17,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from dataclasses import replace as _with_options
 from pathlib import Path
 
 from . import braw as braw_mod
@@ -468,10 +469,8 @@ class FileControl(JobControl):
             raise UnsafeControlFile(
                 f"control file {self.path} is {size} bytes and is not a "
                 "control file; refusing to overwrite it")
-        try:
-            content = target.read_bytes().decode("utf-8").strip().lower()
-        except UnicodeDecodeError:
-            content = None
+        text = self._decode(target.read_bytes())
+        content = None if text is None else text.strip().lower()
         if content is None or (content and content not in self.STATES):
             raise UnsafeControlFile(
                 f"control file {self.path} holds data that is not a control "
@@ -546,20 +545,36 @@ class FileControl(JobControl):
                 raise UnsafeControlFile(
                     f"control file {self.path} is the destination {destination}")
 
+    @staticmethod
+    def _decode(data: bytes) -> str | None:
+        """The file's text, or None when it is not text we can read.
+
+        UTF-8, with or without a byte-order mark, and UTF-16 when a mark says
+        so. Windows PowerShell's `echo pause > job.control` writes UTF-16 with
+        a mark and `Set-Content -Encoding utf8` writes a marked UTF-8, and a
+        word typed that way is an instruction, not damage. Nothing is guessed
+        without a mark: unmarked bytes are UTF-8 or they are not text.
+        """
+        try:
+            if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+                return data.decode("utf-16")
+            return data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return None
+
     def read(self) -> str | None:
         """The word in the file, or None for "no opinion"."""
         try:
-            text = self.path.read_text(encoding="utf-8")
+            text = self._decode(self.path.read_bytes())
         except FileNotFoundError:
             # Deleting the file releases the job rather than stranding it.
             return self.RUN
         except OSError:
             return None
-        except UnicodeDecodeError:
-            # Not an OSError, so it escaped the handler above and aborted the
-            # checkpoint. A control file being written underneath us, or one an
-            # editor saved in another encoding, is damaged content: the
-            # documented answer to that is no opinion, not a stopped transfer.
+        if text is None:
+            # A control file being written underneath us, or one saved in an
+            # encoding we cannot name, is damaged content: the documented
+            # answer to that is no opinion, not a stopped transfer.
             return None
         # The whole value, not its first token: `cancel pending upload` is
         # something an editor or a sync left behind, not an instruction to stop
@@ -1135,7 +1150,7 @@ def _copy_fanout(source: Path, targets: Sequence[Path], algorithm: str,
     started = False
     try:
         for target in targets:
-            handles.append(longpath.open_binary(target, "wb"))
+            handles.append(_open_staging(target))
         thread.start()
         started = True
 
@@ -1260,8 +1275,66 @@ def _discard(targets: Iterable[Path]) -> None:
     for target in targets:
         try:
             longpath.unlink(target)
+        except PermissionError:
+            # Windows will not delete a read-only file, and a staging file can
+            # be one: see `_open_staging`.
+            if is_staging_name(Path(target).name) and _make_writable(target):
+                try:
+                    longpath.unlink(target)
+                except OSError:
+                    pass
         except OSError:
             pass
+
+
+def _make_writable(path: Path) -> bool:
+    """Clear the read-only attribute (the owner write bit on POSIX)."""
+    try:
+        longpath.chmod(path, longpath.stat(path).st_mode | stat_mod.S_IWRITE)
+    except OSError:
+        return False
+    return True
+
+
+def _is_read_only(path: Path) -> bool:
+    try:
+        return not longpath.stat(path).st_mode & stat_mod.S_IWRITE
+    except OSError:
+        return False
+
+
+def _open_staging(target: Path):
+    """Open a staging file for writing, replacing a leftover from an earlier run.
+
+    A leftover can be read-only: metadata is mirrored from the source before
+    promotion, a camera marks a protected clip read-only, and a run that died
+    in between left that attribute on its staging file. The name is this
+    engine's own, so clearing the attribute cannot touch anyone else's file.
+    """
+    try:
+        return longpath.open_binary(target, "wb")
+    except PermissionError:
+        if not (is_staging_name(Path(target).name) and _make_writable(target)):
+            raise
+        return longpath.open_binary(target, "wb")
+
+
+def _promote(partial: Path, target: Path, *, identical: bool) -> None:
+    """Move a finished staging file to its final name.
+
+    Windows refuses to replace a read-only file. When the copy already there
+    has been compared and holds the same content (`identical`), the attribute
+    is the only thing in the way, and replacing it changes nothing, so it is
+    cleared and the move retried. A read-only file whose content was not
+    compared is left alone and the copy fails: the attribute may be someone's
+    deliberate protection.
+    """
+    try:
+        longpath.replace(partial, target)
+    except PermissionError:
+        if not (identical and _is_read_only(target) and _make_writable(target)):
+            raise
+        longpath.replace(partial, target)
 
 
 def _assert_control_not_a_target(
@@ -1303,6 +1376,19 @@ def run(source_root: Path, options: OffloadOptions,
         raise FileNotFoundError(f"source not found: {source_root}")
 
     algorithm = get_algorithm(options.algorithm)
+    # With no checksum there is no digest to compare, so every "does it match"
+    # below would be answered by file size alone and reported as Verified. Run
+    # the job as what it is, an unverified copy, and say so.
+    unverifiable: str | None = None
+    if algorithm.factory is None and (
+            options.verification is not VerificationMode.NONE or options.paranoid):
+        unverifiable = (
+            "no checksum algorithm is selected, so nothing was verified: the "
+            "copies are reported as Copied, not Verified. Choose a checksum to "
+            "verify them"
+        )
+        options = _with_options(options, verification=VerificationMode.NONE,
+                                paranoid=False)
     dest_roots = [Path(d) for d in options.destinations]
     if not dest_roots:
         raise ValueError("at least one destination is required")
@@ -1402,6 +1488,8 @@ def run(source_root: Path, options: OffloadOptions,
     )
     if renamed:
         job.warnings.append(renamed)
+    if unverifiable:
+        job.warnings.append(unverifiable)
 
     for problem in scan_errors:
         counters.errors.append(problem.describe())
@@ -1673,6 +1761,13 @@ def run(source_root: Path, options: OffloadOptions,
                 longpath.copystat(source, partial)
             except OSError:
                 pass
+            # copystat mirrors the mode as well, which on Windows is the
+            # read-only attribute a camera sets on a protected clip. A
+            # read-only copy cannot be replaced by the next offload of the same
+            # card, and a read-only staging file cannot be cleaned up after a
+            # failure, so the attribute is not carried across there.
+            if os.name == "nt":
+                _make_writable(partial)
 
             if options.verification is VerificationMode.NONE:
                 destination.status = FileStatus.COPIED
@@ -1736,6 +1831,7 @@ def run(source_root: Path, options: OffloadOptions,
                 entry.destinations.append(destination)
                 continue
 
+            identical = False
             if not options.replace_existing and longpath.exists(target):
                 # Staging protects an existing file from a copy that fails. This
                 # protects it from one that succeeds: a different card with the
@@ -1759,9 +1855,11 @@ def run(source_root: Path, options: OffloadOptions,
                     _discard([partial])
                     entry.destinations.append(destination)
                     continue
+                identical = True
 
             try:
-                longpath.replace(partial, target)   # atomic within a filesystem
+                # atomic within a filesystem
+                _promote(partial, target, identical=identical)
             except OSError as exc:
                 destination.status = FileStatus.FAILED
                 destination.error = f"could not put the file in place: {exc}"

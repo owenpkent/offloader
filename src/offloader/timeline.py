@@ -242,8 +242,10 @@ def _url_to_path(url: str) -> Path | None:
 
     NLEs are not consistent here: Premiere writes `file://localhost/E:/...`,
     Resolve writes `file:///E:/...`, and a hand-edited XML may carry a bare
-    path. Percent-escapes are always possible because a clip name may contain
-    a space.
+    path. Percent-escapes are always possible in a URL because a clip name may
+    contain a space. A bare path is not a URL and is taken as written: decoding
+    it would turn a clip really named `Take%41.mov` into `TakeA.mov`, which is
+    either missing or, worse, somebody else's clip.
 
     The leading slash is the trap, and it is worth spelling out because
     getting it wrong is invisible on one platform. After the scheme and any
@@ -264,10 +266,10 @@ def _url_to_path(url: str) -> Path | None:
     """
     if not url:
         return None
-    text = unquote(url)
+    text = url
 
     if text.lower().startswith("file:"):
-        text = text[len("file:"):]
+        text = unquote(text)[len("file:"):]
         if text.startswith("//"):
             rest = text[2:]
             if rest.lower().startswith("localhost/"):

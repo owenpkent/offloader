@@ -123,6 +123,10 @@ size is a claim and the buffer is the fact:
 - The `moov` read is clamped to the bytes actually present. The extended-size
   header can claim up to 2^64, and asking the allocator for that is its own
   kind of failure.
+  It is also capped at `MAX_MOOV_BYTES` (64 MiB, far above a real moov): a
+  larger claim, including size 0 on a huge file, is treated as unreadable
+  metadata, so `read_info` returns None. `check_container` is unaffected and
+  still reports such a clip as having a moov.
 - Sensor dimensions arrive as a raw IEEE 754 pair, so they can decode to NaN or
   infinity. Neither survives `int()`, and both are rejected.
 

@@ -8,10 +8,12 @@ colour so a crew can tell "dailies" from "archive" at a glance on a busy cart.
 from __future__ import annotations
 
 import datetime as _dt
+import json
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .config import config_file, read_json, write_json
+from .config import config_file, write_json
 from .engine import DEFAULT_EXCLUDES, OffloadOptions
 from .hashers import ALGORITHMS
 from .models import Profile, VerificationMode
@@ -194,7 +196,8 @@ class Preset:
 
         return cls(
             name=str(value("name", "Untitled")) or "Untitled",
-            destinations=[Path(p) for p in as_list("destinations")],
+            destinations=[Path(p) for p in as_list("destinations")
+                          if isinstance(p, str)],
             algorithm=algorithm,
             verification=verification,
             profile=profile,
@@ -251,18 +254,59 @@ class PresetStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or config_file(PRESETS_FILE)
         self.presets: list[Preset] = []
+        #: True when a file exists on disk that `load` could not use. The
+        #: in-memory defaults must not silently replace it: the first save
+        #: moves it aside to `.bak` first.
+        self._unloaded_file = False
         self.load()
 
     def load(self) -> None:
-        payload = read_json(self.path, None)
-        if payload is None:
+        self._unloaded_file = False
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             self.presets = default_presets()
             self.save()
             return
-        self.presets = [Preset.from_dict(item) for item in payload]
+        except (OSError, ValueError):
+            # A lock, a permissions error or a flaky share is not "no
+            # presets": the file may be perfectly good.
+            self._use_defaults_keeping_file()
+            return
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            self._use_defaults_keeping_file()
+            return
+        presets = self._parse(payload)
+        if presets is None:
+            self._use_defaults_keeping_file()
+            return
+        self.presets = presets
+
+    @staticmethod
+    def _parse(payload: object) -> list[Preset] | None:
+        """Presets from a decoded file, or None when it is not usable."""
+        if not isinstance(payload, list):
+            return None
+        presets = [Preset.from_dict(item) for item in payload
+                   if isinstance(item, dict)]
+        if payload and not presets:
+            return None
+        return presets
+
+    def _use_defaults_keeping_file(self) -> None:
+        self.presets = default_presets()
+        self._unloaded_file = True
 
     def save(self) -> None:
+        if self._unloaded_file:
+            try:
+                os.replace(self.path, self.path.with_suffix(self.path.suffix + ".bak"))
+            except OSError:
+                pass
         write_json(self.path, [preset.to_dict() for preset in self.presets])
+        self._unloaded_file = False
 
     # ---------------------------------------------------------------- CRUD
     def add(self, preset: Preset) -> Preset:

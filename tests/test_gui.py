@@ -191,6 +191,51 @@ def test_a_failing_job_surfaces_its_error(qapp, controller, source_tree, tmp_pat
     assert "destination" in (item.error or "")
 
 
+def _finished_job(**kwargs):
+    from offloader.models import Job
+
+    return Job(name="J", source_root=Path("card"), destination_roots=[Path("d")],
+               **kwargs)
+
+
+def _complete(controller, tmp_path, job):
+    controller._auto_start = False
+    item = controller.enqueue(tmp_path / "card", Preset(name="p"), "J")
+    item.state = JobState.RUNNING
+    controller._on_completed(item.identifier, job, [], None)
+    return item
+
+
+def test_failures_outrank_cancellation(qapp, controller, tmp_path):
+    job = _finished_job(cancelled=True, notes="2 files failed")
+    job.scan_errors = ["unreadable folder"]
+    assert job.final_status == "Failed"
+
+    item = _complete(controller, tmp_path, job)
+    assert item.state is JobState.FAILED
+    assert "2 files failed" in item.error
+    assert "cancelled" in item.error
+    controller.clear_finished()
+    assert controller.items == []
+
+
+def test_a_clean_cancel_stays_cancelled(qapp, controller, tmp_path):
+    item = _complete(controller, tmp_path, _finished_job(cancelled=True))
+    assert item.state is JobState.CANCELLED
+    assert item.error is None
+
+
+def test_shutdown_reports_a_runner_that_did_not_stop(qapp, controller):
+    class Stuck:
+        def wait(self, _ms):
+            return False
+
+    assert controller.shutdown(10) is True        # no runner
+    controller._runner = Stuck()
+    assert controller.shutdown(10) is False
+    controller._runner = None
+
+
 def test_clear_finished_keeps_pending_work(qapp, controller, source_tree, tmp_path):
     done = controller.enqueue(source_tree, _preset(tmp_path), "done")
     assert _pump(qapp, controller, lambda: done.state.is_terminal)

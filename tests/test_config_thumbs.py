@@ -114,6 +114,37 @@ def test_extract_survives_a_failing_ffmpeg(tmp_path: Path, monkeypatch):
     assert thumbs.extract(tmp_path / "clip.mov", media, tmp_path / "out") == []
 
 
+def test_non_ascii_ffmpeg_stderr_does_not_raise(tmp_path: Path, monkeypatch, capfd):
+    """ffmpeg's error text carries UTF-8 paths. Decoding it with the locale
+    codepage makes subprocess's reader thread raise and print a traceback."""
+    import subprocess
+    import sys
+
+    script = tmp_path / "fake_ffmpeg.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stderr.buffer.write(b'cannot open D\\xc3\\x8dA_\\xd0\\x81.mov\\n')\n"
+        "sys.exit(1)\n", encoding="ascii")
+    real_run = subprocess.run
+    captured: list[str | None] = []
+
+    def run(argv, **kwargs):
+        result = real_run([sys.executable, str(script)], **kwargs)
+        captured.append(result.stderr)
+        return result
+
+    monkeypatch.setattr(thumbs, "ffmpeg_path", lambda: "ffmpeg")
+    monkeypatch.setattr(thumbs.subprocess, "run", run)
+    media = MediaInfo(width=1920, height=1080, duration_sec=10.0)
+
+    assert thumbs.extract(tmp_path / "clip.mov", media, tmp_path / "out") == []
+    # The reader thread's failure is swallowed by the test runner, so look at
+    # what the decode produced: nothing at all when it failed.
+    assert captured and all(
+        text is not None and "D\u00cdA_\u0401.mov" in text for text in captured)
+    assert "UnicodeDecodeError" not in capfd.readouterr().err
+
+
 def test_cell_is_sixteen_by_nine():
     """Cells are 2x the PDF's 137.6 x 78 pt so they stay crisp in print."""
     assert thumbs.CELL_WIDTH / thumbs.CELL_HEIGHT == pytest.approx(16 / 9, abs=0.02)

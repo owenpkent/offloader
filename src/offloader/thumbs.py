@@ -140,6 +140,9 @@ def extract(
                 ],
                 capture_output=True,
                 text=True,
+                # ffmpeg writes UTF-8 (paths in its errors); see probe.py.
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
             )
         except (subprocess.SubprocessError, OSError):

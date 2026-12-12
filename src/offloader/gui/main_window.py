@@ -45,6 +45,13 @@ def _bullets(lines: list[str], limit: int = 12) -> str:
     return text
 
 
+def load_settings(path: Path) -> dict:
+    """Settings over defaults. Valid JSON that is not an object (a list, a
+    string) counts as empty rather than stopping the window from opening."""
+    stored = read_json(path, {})
+    return {**DEFAULT_SETTINGS, **(stored if isinstance(stored, dict) else {})}
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -52,8 +59,10 @@ class MainWindow(QMainWindow):
         self.resize(1280, 840)
         self.setMinimumSize(980, 640)
 
-        self.settings = {**DEFAULT_SETTINGS,
-                         **read_json(config_file(SETTINGS_FILE), {})}
+        self.settings = load_settings(config_file(SETTINGS_FILE))
+        #: Set when closing had to wait for a runner that did not stop in time.
+        self._closing_after_cancel = False
+        self._close_confirmed = False
         self.store = PresetStore()
         self.controller = QueueController(self)
         self.controller.jobFinished.connect(self._on_job_finished)
@@ -230,6 +239,11 @@ class MainWindow(QMainWindow):
         self._enqueue(source, preset, None)
 
     def _enqueue(self, source: Path, preset: Preset, name: str | None) -> None:
+        if self._closing_after_cancel:
+            self.statusBar().showMessage(
+                "Offloader is finishing the cancel and closing; "
+                "no new jobs can start.", 5000)
+            return
         if not self._check_destinations(source, preset):
             return
         if not self._check_duplicate(source):
@@ -374,8 +388,11 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if self._closing_after_cancel:
+            event.ignore()      # already waiting; the finish will close us
+            return
         active = [i for i in self.controller.items if not i.state.is_terminal]
-        if active:
+        if active and not self._close_confirmed:
             answer = QMessageBox.question(
                 self, "Offload in progress",
                 f"{len(active)} job(s) are still running or queued.\n\n"
@@ -386,5 +403,22 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.drives.stop()
-        self.controller.shutdown()
+        if not self.controller.shutdown():
+            # The engine has not reached a checkpoint yet. Destroying the
+            # thread now would abort it mid-cleanup, so wait for it to stop.
+            event.ignore()
+            self._closing_after_cancel = True
+            self.presets.setEnabled(False)
+            self.simple.setEnabled(False)
+            self.statusBar().showMessage(
+                "Finishing the cancel; Offloader will close by itself "
+                "when it is done.")
+            self.controller.queueIdle.connect(self._close_after_cancel)
+            return
         event.accept()
+
+    def _close_after_cancel(self) -> None:
+        self.controller.queueIdle.disconnect(self._close_after_cancel)
+        self._closing_after_cancel = False
+        self._close_confirmed = True
+        self.close()

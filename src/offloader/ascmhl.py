@@ -28,7 +28,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import PRODUCT_NAME, __version__, longpath
-from .hashers import ALGORITHMS, c4_of_bytes, get_algorithm, new_hasher
+from .hashers import (
+    _C4_ALPHABET,
+    ALGORITHMS,
+    c4_of_bytes,
+    get_algorithm,
+    new_hasher,
+)
 from .models import Job
 from .util import xml_safe
 
@@ -47,6 +53,11 @@ PROCESS_FLATTEN = "flatten"
 ACTION_ORIGINAL = "original"
 ACTION_VERIFIED = "verified"
 ACTION_FAILED = "failed"
+
+#: The largest manifest or chain file read. A job of millions of files makes
+#: a manifest of tens of megabytes, so this is generous; it exists so a file on
+#: a removable card cannot make the reader allocate without limit.
+MAX_MANIFEST_BYTES = 256 * 1024 * 1024
 
 _MANIFEST_PATTERN = re.compile(r"^(\d{4,})_.*\.mhl$", re.IGNORECASE)
 
@@ -76,6 +87,37 @@ def job_name_from(root: ET.Element) -> str | None:
     return text[len(JOB_COMMENT_PREFIX):].strip() or None
 
 
+def parse_manifest_xml(path: Path | str) -> ET.Element:
+    """The root element of a manifest or chain file, read with limits.
+
+    A manifest comes off removable media, and ElementTree expands internal
+    entities, so a hand-made one could ask for gigabytes of nested entities.
+    No real MHL writer emits a doctype or an entity, so one is refused, as is a
+    file over `MAX_MANIFEST_BYTES`. A refusal raises `ET.ParseError`, exactly
+    what an unparseable file raises, so every caller treats it the way it
+    already treats a manifest it cannot read, and none mistakes it for an
+    absent one. `OSError` passes through as it always did.
+
+    The scan ignores NUL bytes so a UTF-16 or UTF-32 document cannot hide the
+    markers from it.
+    """
+    with open(path, "rb") as stream:
+        data = stream.read(MAX_MANIFEST_BYTES + 1)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ET.ParseError(
+            f"{Path(path).name} is larger than the {MAX_MANIFEST_BYTES} byte "
+            "limit for a manifest and was not read")
+    # XML keywords are case-sensitive, so only this spelling declares anything;
+    # any other is a parse error below. No copy is made of an ordinary UTF-8
+    # manifest, which can be tens of megabytes.
+    scan = data.replace(b"\x00", b"") if b"\x00" in data else data
+    if b"<!DOCTYPE" in scan or b"<!ENTITY" in scan:
+        raise ET.ParseError(
+            f"{Path(path).name} declares a DOCTYPE or ENTITY, which a "
+            "manifest never needs; it was not read")
+    return ET.fromstring(data)
+
+
 def _utc(when: _dt.datetime | float) -> _dt.datetime:
     if isinstance(when, (int, float)):
         when = _dt.datetime.fromtimestamp(when, tz=_dt.timezone.utc)
@@ -99,19 +141,37 @@ def manifest_filename(sequence: int, folder_name: str,
 # ------------------------------------------------------------------ hashing
 
 
+def _digest_bytes(digest: str, algorithm_key: str) -> bytes:
+    """The raw bytes a digest stands for. Hex for most formats; a C4 ID is
+    base58 text, decoded to its 64 SHA-512 bytes, which is what the reference
+    implementation (`ascmhl/hasher.py`, `C4.bytes_from_string_digest`) feeds
+    into a hash of hashes."""
+    if algorithm_key != "c4":
+        return bytes.fromhex(digest)
+    if len(digest) != 90 or not digest.startswith("c4"):
+        raise ValueError(f"not a C4 ID: {digest!r}")
+    value = 0
+    for character in digest[2:]:
+        value = value * 58 + _C4_ALPHABET.index(character)
+    try:
+        return value.to_bytes(64, "big")
+    except OverflowError:
+        raise ValueError(f"not a C4 ID: {digest!r}") from None
+
+
 def hash_of_hashes(digests: list[str], algorithm_key: str) -> str:
     """Appendix G: sort the hashes lexicographically, write their bytes into a
     fresh generator, digest."""
     hasher = new_hasher(algorithm_key)
     for digest in sorted(digests):
-        hasher.update(bytes.fromhex(digest))
+        hasher.update(_digest_bytes(digest, algorithm_key))
     return hasher.hexdigest()
 
 
 def _structure_entry(name: str, digest: str, algorithm_key: str) -> str:
     """A child's encoded name concatenated with its encoded hash, hashed."""
     hasher = new_hasher(algorithm_key)
-    hasher.update(name.encode("utf-8") + bytes.fromhex(digest))
+    hasher.update(name.encode("utf-8") + _digest_bytes(digest, algorithm_key))
     return hasher.hexdigest()
 
 
@@ -287,7 +347,7 @@ def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
     """
     result: dict[str, dict[str, str]] = {}
     try:
-        root = ET.parse(manifest).getroot()
+        root = parse_manifest_xml(manifest)
     except (ET.ParseError, OSError):
         return result
 
@@ -357,10 +417,28 @@ def _serialise(element: ET.Element) -> bytes:
     return (declaration + body + "\n").encode("utf-8")
 
 
+def write_bytes_atomically(path: Path, payload: bytes) -> None:
+    """Write `payload` so that `path` holds either all of it or does not exist
+    (or keeps its old content). The bytes go to a uniquely named file beside
+    it, which is flushed to the device and then renamed over `path`, so a
+    crash or a full disk leaves at most a stray `.tmp`, never a truncated file
+    under a plausible final name. The staging file is removed on failure."""
+    path = Path(path)
+    longpath.makedirs(path.parent)
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with longpath.open_binary(temporary, "xb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        longpath.replace(temporary, path)
+    except BaseException:
+        _discard(temporary)
+        raise
+
+
 def _indent_and_write(element: ET.Element, path: Path) -> None:
-    payload = _serialise(element)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
+    write_bytes_atomically(path, _serialise(element))
 
 
 _SE_FILE_OBJECT = 1
@@ -878,7 +956,7 @@ def _read_chain(path: Path) -> list[tuple[str, str, str]] | None:
     strings that were written, so they can be written back unchanged.
     """
     try:
-        root = ET.parse(path).getroot()
+        root = parse_manifest_xml(path)
     except (ET.ParseError, OSError):
         return None
     if root.tag != f"{{{DIRECTORY_NAMESPACE}}}ascmhldirectory":
@@ -1037,8 +1115,16 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
             # describes the same bytes, and calling it a mismatch would write
             # a false failure permanently into the chain of custody.
             earlier = previous[key].get(tag)
-            action = (ACTION_VERIFIED if earlier is not None and compare(earlier, digest)
-                      else ACTION_FAILED)
+            if earlier is None:
+                # The earlier generation hashed this file with another
+                # algorithm (or only with one this run does not use), so
+                # there is nothing here to compare. That is a first hash in
+                # this format, not a mismatch; calling it `failed` would
+                # write a false failure into the chain permanently.
+                action = ACTION_ORIGINAL
+            else:
+                action = (ACTION_VERIFIED if compare(earlier, digest)
+                          else ACTION_FAILED)
         else:
             action = ACTION_ORIGINAL
         entries.append((relative, digest, row.size, row.modified, action))

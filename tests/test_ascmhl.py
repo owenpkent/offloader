@@ -9,6 +9,7 @@ manifest writer is diffed against the manifest that project produced.
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import os
 import re
 import secrets
@@ -44,7 +45,8 @@ PLACEHOLDER_FILES = {
 }
 
 
-def _offload(tmp_path: Path, files: dict[str, bytes], *, name: str = "A002R2EC"):
+def _offload(tmp_path: Path, files: dict[str, bytes], *, name: str = "A002R2EC",
+             algorithm: str = "xxh64"):
     source = tmp_path / "card"
     for relative, payload in files.items():
         target = source / relative
@@ -52,7 +54,7 @@ def _offload(tmp_path: Path, files: dict[str, bytes], *, name: str = "A002R2EC")
         target.write_bytes(payload)
     destination = tmp_path / name
     job = engine.run(source, engine.OffloadOptions(
-        destinations=[destination], algorithm="xxh64",
+        destinations=[destination], algorithm=algorithm,
         verification=VerificationMode.FULL, thumbnail_count=0,
         extra_probe=False, job_name=name))
     return job, destination
@@ -1684,3 +1686,126 @@ def test_a_descriptor_that_cannot_be_kept_from_children_is_closed_and_removed(
         os.fstat(descriptor)
     assert closed.value.errno == errno.EBADF
     assert not candidate.exists()
+
+
+# ------------------------------------------------- C4 directory hashes
+
+
+def test_c4_directory_hashes_use_the_raw_sha512_bytes():
+    """The reference decodes a C4 ID to its 64 bytes before hashing a list of
+    them. The expected value is built here from hashlib alone."""
+    import hashlib
+
+    first, second = c4_of_bytes(b"one"), c4_of_bytes(b"two")
+    raw = b"".join(hashlib.sha512(data).digest()
+                   for data in sorted([b"one", b"two"],
+                                      key=lambda d: c4_of_bytes(d)))
+    assert ascmhl.hash_of_hashes([second, first], "c4") == c4_of_bytes(raw)
+
+    name = "clip.mov"
+    assert (ascmhl._structure_entry(name, first, "c4")
+            == c4_of_bytes(name.encode() + hashlib.sha512(b"one").digest()))
+
+
+def test_a_c4_history_is_written_and_verifies_clean(tmp_path: Path):
+    job, destination = _offload(
+        tmp_path, {"Clips/a.mov": b"aaaa", "Clips/b.mov": b"bbbb"},
+        algorithm="c4")
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+
+    text = manifest.read_text(encoding="utf-8")
+    assert "<c4 " in text and "<directoryhash>" in text
+    report = verify.verify_manifest(manifest)
+    assert report.passed
+    assert report.directories and all(d.ok for d in report.directories)
+    assert cli.main(["verify", str(destination), "--quiet"]) == 0
+
+
+def test_a_tampered_file_still_fails_a_c4_history(tmp_path: Path):
+    job, destination = _offload(
+        tmp_path, {"Clips/a.mov": b"aaaa", "Clips/b.mov": b"bbbb"},
+        algorithm="c4")
+    manifest = ascmhl.write_manifest(job, destination, when=WHEN)
+    (destination / "Clips" / "b.mov").write_bytes(b"bbbX")
+
+    report = verify.verify_manifest(manifest)
+
+    assert not report.passed
+    assert [v.path.name for v in report.failures] == ["b.mov"]
+
+
+# ------------------------------------------------- generation file writes
+
+
+def test_a_failed_generation_write_leaves_nothing_under_the_final_name(
+        tmp_path: Path, monkeypatch):
+    job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
+
+    def full_disk(_descriptor):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ascmhl.os, "fsync", full_disk)
+    with pytest.raises(OSError):
+        ascmhl.write_manifest(job, destination, when=WHEN)
+
+    folder = destination / "ascmhl"
+    assert ascmhl.existing_manifests(destination) == []
+    assert list(folder.glob("*")) == []
+
+
+def test_a_failed_classic_mhl_write_leaves_nothing_under_the_final_name(
+        tmp_path: Path, monkeypatch):
+    from offloader.reports import write_mhl
+
+    job, destination = _offload(tmp_path, {"a.mov": b"aaaa"})
+    target = destination / "Reports" / "JobReport.mhl"
+
+    def full_disk(_descriptor):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ascmhl.os, "fsync", full_disk)
+    with pytest.raises(OSError):
+        write_mhl(job, target)
+
+    assert list(target.parent.glob("*")) == []
+
+
+# ------------------------------------------------- mixed algorithms
+
+
+def test_a_new_algorithm_is_not_a_mismatch_against_an_older_generation(
+        tmp_path: Path):
+    payloads = {"Clips/a.mov": b"aaaa", "Clips/b.mov": b"bbbb"}
+    job, destination = _offload(tmp_path, payloads)
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    job2, _ = _offload(tmp_path, payloads, algorithm="md5")
+    second = ascmhl.write_manifest(job2, destination, when=WHEN)
+
+    assert set(_actions(second).values()) == {"original"}
+    assert verify.verify_manifest(second).passed
+
+
+def test_the_same_algorithm_still_fails_on_a_mismatch(tmp_path: Path):
+    job, destination = _offload(tmp_path, {"a.mov": b"aaaa"}, algorithm="md5")
+    ascmhl.write_manifest(job, destination, when=WHEN)
+
+    job2, _ = _offload(tmp_path, {"a.mov": b"CHANGED"}, algorithm="md5")
+    second = ascmhl.write_manifest(job2, destination, when=WHEN)
+
+    assert _actions(second)["a.mov"] == "failed"
+
+
+# ------------------------------------------------- bounded manifest reads
+
+
+def test_read_manifest_hashes_treats_a_refused_manifest_as_unreadable(
+        tmp_path: Path):
+    manifest = tmp_path / "0001_x.mhl"
+    manifest.write_text(
+        '<?xml version="1.0"?><!DOCTYPE hashlist [<!ENTITY a "b">]>'
+        '<hashlist xmlns="urn:ASC:MHL:v2.0"/>', encoding="utf-8")
+
+    assert ascmhl.read_manifest_hashes(manifest) == {}
+    with pytest.raises(ET.ParseError):
+        ascmhl.parse_manifest_xml(manifest)

@@ -192,9 +192,19 @@ def check_container(path: Path) -> ContainerCheck:
         return ContainerCheck(ContainerState.UNREADABLE, str(exc))
 
 
+#: Real BRAW moov atoms are a few hundred KB. A header claiming more than this
+#: is corrupt or hostile; its metadata is treated as unreadable rather than
+#: allocated, which would otherwise be as large as the file itself.
+MAX_MOOV_BYTES = 64 * 1024 * 1024
+
+
 def _find_moov(handle: BinaryIO, file_size: int) -> bytes | None:
     for offset, size, atom_type, header_length in _top_level_atoms(handle, file_size):
         if atom_type == b"moov":
+            # Judge the claimed size, not the clamped one: a moov that runs to
+            # end of file (size 0) on a huge clip is just as implausible.
+            if size - header_length > MAX_MOOV_BYTES:
+                return None
             handle.seek(offset + header_length)
             # `size` came out of the file and can claim up to 2**64-1 through
             # the extended-size header. Ask only for what is actually there,

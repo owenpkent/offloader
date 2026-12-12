@@ -14,6 +14,7 @@ from __future__ import annotations
 import builtins
 import os
 import platform
+import stat
 import subprocess
 from pathlib import Path
 
@@ -906,3 +907,135 @@ def test_the_reports_folder_skips_a_copied_folder_differing_in_case_on_posix(
     chosen = engine.choose_report_folder("A001", files, card, [tmp_path / "dest"],
                                          preserve_structure=True)
     assert chosen == "A001_Reports-2"
+
+
+# ------------------------------------------------------ nothing to compare
+
+
+@pytest.mark.parametrize("mode", [VerificationMode.FULL,
+                                  VerificationMode.SOURCE_ONLY])
+def test_a_job_with_no_checksum_is_never_reported_as_verified(
+        tmp_path: Path, mode: VerificationMode):
+    """REGRESSION. `--hash none --verify full` compared an empty digest with an
+    empty digest, fell back to the file size, and printed "Verified"."""
+    card = _card(tmp_path)
+    job = engine.run(card, _options(tmp_path, algorithm="none", verification=mode))
+
+    assert job.copy_status == "Copied"
+    assert job.verification is VerificationMode.NONE
+    statuses = {d.status for f in job.files for d in f.destinations}
+    assert statuses == {FileStatus.COPIED}
+    assert any("nothing was verified" in w for w in job.warnings), job.warnings
+
+
+def test_a_second_read_with_no_checksum_is_not_claimed(tmp_path: Path):
+    """`--paranoid` compares two digests of the source. With no algorithm both
+    are empty, so the pass would cost a full read and prove nothing."""
+    card = _card(tmp_path)
+    job = engine.run(card, _options(tmp_path, algorithm="none", paranoid=True,
+                                    verification=VerificationMode.NONE))
+
+    assert job.paranoid is False
+    assert any("nothing was verified" in w for w in job.warnings), job.warnings
+
+
+def test_an_unverified_copy_that_asks_for_nothing_gets_no_warning(tmp_path: Path):
+    card = _card(tmp_path)
+    job = engine.run(card, _options(tmp_path, algorithm="none",
+                                    verification=VerificationMode.NONE))
+
+    assert job.copy_status == "Copied"
+    assert job.warnings == []
+
+
+# ------------------------------------------------------- read-only clips
+
+
+def _set_read_only(path: Path, read_only: bool = True) -> None:
+    os.chmod(path, stat.S_IREAD if read_only else stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_a_read_only_clip_can_be_offloaded_twice(tmp_path: Path):
+    """REGRESSION, Windows. A camera marks a protected clip read-only. The
+    attribute was mirrored onto the copy, so the next offload of the same card
+    could not replace it, failed the file, and could not delete its own
+    staging file either."""
+    card = _card(tmp_path)
+    clip = card / "A001_C001.mov"
+    _set_read_only(clip)
+    try:
+        first = engine.run(card, _options(tmp_path))
+        second = engine.run(card, _options(tmp_path))
+    finally:
+        _set_read_only(clip, False)
+
+    assert first.copy_status == "Verified"
+    assert second.copy_status == "Verified", [
+        d.error for f in second.files for d in f.destinations]
+    assert _partials_under(tmp_path / "dest") == []
+
+
+def test_a_read_only_copy_with_the_same_content_is_replaced(tmp_path: Path):
+    """Copies made before the fix above are read-only on disk already."""
+    card = _card(tmp_path)
+    first = engine.run(card, _options(tmp_path))
+    copy = first.files[0].destinations[0].path
+    _set_read_only(copy)
+
+    second = engine.run(card, _options(tmp_path))
+
+    assert second.copy_status == "Verified", [
+        d.error for f in second.files for d in f.destinations]
+    assert copy.read_bytes() == PAYLOAD
+    assert _partials_under(tmp_path / "dest") == []
+
+
+@pytest.mark.skipif(not WINDOWS, reason="POSIX replaces a read-only file freely")
+def test_a_read_only_copy_with_other_content_is_not_forced(tmp_path: Path):
+    """The attribute is only cleared for a copy already known to be identical.
+    `replace_existing` skips that comparison, so a read-only file it meets may
+    be one somebody protected on purpose: the copy fails and the file stays."""
+    card = _card(tmp_path)
+    first = engine.run(card, _options(tmp_path))
+    copy = first.files[0].destinations[0].path
+    copy.write_bytes(b"AN EARLIER CARD " * 100)
+    _set_read_only(copy)
+    try:
+        second = engine.run(card, _options(tmp_path, replace_existing=True))
+        kept = copy.read_bytes()
+    finally:
+        _set_read_only(copy, False)
+
+    assert second.copy_status == "Failed"
+    assert kept == b"AN EARLIER CARD " * 100
+    assert _partials_under(tmp_path / "dest") == []
+
+
+def test_a_read_only_leftover_staging_file_does_not_block_the_next_run(
+        tmp_path: Path):
+    """A run that died after mirroring a read-only clip's metadata left a
+    read-only staging file, and the next run could not open it for writing."""
+    card = _card(tmp_path)
+    first = engine.run(card, _options(tmp_path))
+    copy = first.files[0].destinations[0].path
+    copy.unlink()
+    leftover = copy.with_name(copy.name + engine.PARTIAL_SUFFIX)
+    leftover.write_bytes(b"half a clip")
+    _set_read_only(leftover)
+
+    second = engine.run(card, _options(tmp_path))
+
+    assert second.copy_status == "Verified", [
+        d.error for f in second.files for d in f.destinations]
+    assert copy.read_bytes() == PAYLOAD
+    assert _partials_under(tmp_path / "dest") == []
+
+
+def test_discard_removes_a_read_only_staging_file(tmp_path: Path):
+    partial = tmp_path / ("A001_C001.mov" + engine.PARTIAL_SUFFIX)
+    partial.write_bytes(b"half a clip")
+    _set_read_only(partial)
+
+    engine._discard([partial])
+
+    assert not partial.exists()

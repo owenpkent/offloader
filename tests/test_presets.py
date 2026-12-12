@@ -43,11 +43,99 @@ def test_round_trip_survives_reload(tmp_path: Path):
     assert restored.naming_template == "{card}_{date}"
 
 
-def test_corrupt_file_falls_back_to_defaults(tmp_path: Path):
-    # A broken config must never stand between someone and their card.
+def _bak(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".bak")
+
+
+def test_corrupt_file_falls_back_to_defaults_without_overwriting(tmp_path: Path):
+    # A broken config must never stand between someone and their card, and
+    # must not be destroyed just because the app started.
     path = tmp_path / "presets.json"
-    path.write_text("{not json", encoding="utf-8")
-    assert PresetStore(path).presets
+    path.write_bytes(b"{not json")
+    store = PresetStore(path)
+    assert [p.name for p in store.presets] == [p.name for p in default_presets()]
+    assert path.read_bytes() == b"{not json"
+    assert not _bak(path).exists()
+
+    store.add(Preset(name="New"))
+    assert _bak(path).read_bytes() == b"{not json"
+    assert "New" in PresetStore(path).names()
+
+
+def test_second_save_does_not_replace_the_backup(tmp_path: Path):
+    path = tmp_path / "presets.json"
+    path.write_bytes(b"{not json")
+    store = PresetStore(path)
+    store.add(Preset(name="One"))
+    store.add(Preset(name="Two"))
+    assert _bak(path).read_bytes() == b"{not json"
+
+
+def test_successful_load_never_creates_a_backup(tmp_path: Path):
+    path = tmp_path / "presets.json"
+    PresetStore(path).add(Preset(name="Keep"))
+    store = PresetStore(path)
+    store.add(Preset(name="More"))
+    assert not _bak(path).exists()
+
+
+def test_unreadable_file_is_not_overwritten(tmp_path: Path, monkeypatch):
+    path = tmp_path / "presets.json"
+    seed = PresetStore(path)
+    seed.add(Preset(name="Precious"))
+    original = path.read_bytes()
+
+    real = Path.read_text
+
+    def locked(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("locked by another process")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    store = PresetStore(path)
+    monkeypatch.setattr(Path, "read_text", real)
+
+    assert [p.name for p in store.presets] == [p.name for p in default_presets()]
+    assert path.read_bytes() == original
+    store.add(Preset(name="After"))
+    assert _bak(path).read_bytes() == original
+
+
+def test_invalid_utf8_is_treated_as_unusable(tmp_path: Path):
+    path = tmp_path / "presets.json"
+    path.write_bytes(b"\xff\xfe\x00bad")
+    store = PresetStore(path)
+    assert store.presets
+    assert path.read_bytes() == b"\xff\xfe\x00bad"
+
+
+@pytest.mark.parametrize("payload", ['{"a": 1}', '"text"', "42", "null",
+                                     '[1, "x", null]'])
+def test_wrong_shaped_json_keeps_the_file_and_uses_defaults(tmp_path: Path,
+                                                            payload: str):
+    path = tmp_path / "presets.json"
+    path.write_text(payload, encoding="utf-8")
+    store = PresetStore(path)
+    assert [p.name for p in store.presets] == [p.name for p in default_presets()]
+    assert path.read_text(encoding="utf-8") == payload
+
+
+def test_non_dict_items_and_bad_destinations_are_skipped(tmp_path: Path):
+    path = tmp_path / "presets.json"
+    path.write_text(
+        '[5, null, {"name": "Good", "destinations": [null, 3, "D:/a"]}]',
+        encoding="utf-8")
+    store = PresetStore(path)
+    assert store.names() == ["Good"]
+    assert store.presets[0].destinations == [Path("D:/a")]
+    assert not _bak(path).exists()
+
+
+def test_empty_list_is_a_real_empty_collection(tmp_path: Path):
+    path = tmp_path / "presets.json"
+    path.write_text("[]", encoding="utf-8")
+    assert PresetStore(path).presets == []
 
 
 def test_names_are_kept_unique(store: PresetStore):

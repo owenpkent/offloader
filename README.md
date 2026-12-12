@@ -106,7 +106,7 @@ offloader verify D:\video\080426\A001
 | `--timeline PATH` | offload an edit timeline's media instead of a folder; see [From an edit timeline](#from-an-edit-timeline) |
 | `--dest PATH` | destination root; repeat for multiple copies |
 | `--hash ALGO` | `xxh3-64` (default), `xxh3-128`, `xxh64`, `xxh64be`, `md5`, `sha1`, `sha256`, `c4`, `none` |
-| `--verify MODE` | `full` (default), `source-only`, `none` |
+| `--verify MODE` | `full` (default), `source-only`, `none`. With `--hash none` there is nothing to compare, so the job is reported as Copied, never Verified |
 | `--profile P` | `media` (default: ffprobe, thumbnails, BRAW) or `data` (generic transfer, no media probing) |
 | `--generic` | shorthand for `--profile data` |
 | `--report FMT[,FMT]` | `pdf` (default), `csv`, `mhl`, `ascmhl`, `html` |
@@ -165,7 +165,9 @@ the file still in flight; resumed, it carries on from that chunk rather than
 restarting the file. A cancel keeps every finished file and discards the one in
 flight, which never had its real name.
 
-The file holds one word: `run`, `pause` or `cancel`. Deleting it releases the
+The file holds one word: `run`, `pause` or `cancel`, as UTF-8, or as UTF-16
+with a byte-order mark, which is what Windows PowerShell's
+`echo pause > job.control` writes. Deleting it releases the
 job. **Anything else is "no opinion" and leaves the job exactly as it is**:
 empty, garbled, half-written, or momentarily unreadable because another process
 has it open. That asymmetry is deliberate: inferring `cancel` from a damaged

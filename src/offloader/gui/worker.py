@@ -188,6 +188,9 @@ class QueueController(QObject):
         self._runner: _Runner | None = None
         self._next_id = 1
         self._auto_start = True
+        #: Set once `shutdown` has been asked for. Nothing new may start, so a
+        #: runner that outlives the wait winds down instead of picking up work.
+        self._shutting_down = False
 
     # ---------------------------------------------------------------- queue
     def enqueue(self, source: Path, preset: Preset, name: str | None = None) -> QueueItem:
@@ -256,7 +259,8 @@ class QueueController(QObject):
     def start_next(self) -> None:
         if self.is_busy:
             return
-        item = next((i for i in self.items if i.state is JobState.QUEUED), None)
+        item = (None if self._shutting_down else
+                next((i for i in self.items if i.state is JobState.QUEUED), None))
         if item is None:
             self.queueIdle.emit()
             return
@@ -303,12 +307,20 @@ class QueueController(QObject):
         for item in list(self.items):
             self.cancel(item.identifier)
 
-    def shutdown(self, timeout_ms: int = 5000) -> None:
+    def shutdown(self, timeout_ms: int = 5000) -> bool:
         """Cancel everything and wait for the worker, so closing the window
-        cannot leave a half-written file on a card."""
+        cannot leave a half-written file on a card.
+
+        Returns False when the worker is still running after `timeout_ms` (a
+        stalled drive inside one read, or slow cleanup of staging files). The
+        caller must not tear the thread down then; `queueIdle` fires once it
+        has stopped.
+        """
+        self._shutting_down = True
         self.cancel_all()
         if self._runner is not None:
-            self._runner.wait(timeout_ms)
+            return bool(self._runner.wait(timeout_ms))
+        return True
 
     # ---------------------------------------------------------------- slots
     def _on_progress(self, identifier: int, fraction: float, stage: str,
@@ -334,13 +346,17 @@ class QueueController(QObject):
         item.reports = list(reports or [])
         item.error = error
 
+        # Failures outrank cancellation, as in `Job.copy_status`: a job that
+        # lost files and was then cancelled is still a failed offload.
         if error is not None:
             item.state = JobState.FAILED
-        elif job is not None and job.cancelled:
-            item.state = JobState.CANCELLED
         elif job is not None and job.final_status == "Failed":
             item.state = JobState.FAILED
             item.error = job.notes or "one or more files failed verification"
+            if job.cancelled:
+                item.error += " (the job was also cancelled)"
+        elif job is not None and job.cancelled:
+            item.state = JobState.CANCELLED
         else:
             item.state = JobState.DONE
             item.fraction = 1.0
