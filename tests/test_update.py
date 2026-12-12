@@ -30,6 +30,9 @@ from offloader import cli, update
 from offloader.update import Release, ShellResult, UpdateError
 
 REPO = Path(__file__).resolve().parent.parent
+# The fixture below replaces %SystemRoot%; Windows needs the real one to open
+# a socket, so the one test that does puts it back first.
+REAL_SYSTEM_ROOT = os.environ.get("SystemRoot")
 
 
 @pytest.fixture(autouse=True)
@@ -1210,6 +1213,8 @@ def test_a_redirect_off_the_allowlist_is_refused_before_it_is_followed(
         def log_message(self, *args):
             pass
 
+    if REAL_SYSTEM_ROOT is not None:
+        monkeypatch.setenv("SystemRoot", REAL_SYSTEM_ROOT)
     # A proxy configured on the machine must not carry a loopback request.
     monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
     server = HTTPServer(("127.0.0.1", 0), Handler)
