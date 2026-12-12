@@ -18,7 +18,10 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -975,7 +978,7 @@ class _Flow:
 
         feed = json.dumps([_feed(f"v{NEXT}")]).encode()
         monkeypatch.setattr(
-            update.urllib.request, "urlopen",
+            update, "_open",
             lambda _request, timeout=None: _Response(
                 feed, url="https://api.github.com/repos/owenpkent/offloader/releases"))
 
@@ -1119,7 +1122,7 @@ def test_cmd_update_refuses_a_build_that_cannot_update_itself(
     monkeypatch.setattr(update, "_shell_execute_ex", shell)
     feed = json.dumps([_feed(f"v{NEXT}")]).encode()
     monkeypatch.setattr(
-        update.urllib.request, "urlopen",
+        update, "_open",
         lambda _request, timeout=None: _Response(feed, url=update.FEED_URL))
     called: list[str] = []
     monkeypatch.setattr(update, "download",
@@ -1159,7 +1162,7 @@ def test_a_feed_failure_is_not_reported_as_up_to_date(monkeypatch, capsys,
     """REGRESSION. Every one of these used to print "the newest release
     available" and exit 0, the documented "up to date" status, so a broken
     proxy or a network attacker could suppress updates indefinitely."""
-    monkeypatch.setattr(update.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(update, "_open", urlopen)
 
     status = cli.main(["update"])
     captured = capsys.readouterr()
@@ -1173,12 +1176,92 @@ def test_a_feed_failure_is_not_reported_as_up_to_date(monkeypatch, capsys,
 
 
 def test_an_empty_feed_is_still_up_to_date(monkeypatch, capsys):
-    monkeypatch.setattr(update.urllib.request, "urlopen",
+    monkeypatch.setattr(update, "_open",
                         lambda _request, timeout=None: _Response(
                             b"[]", url=update.FEED_URL))
 
     assert cli.main(["update"]) == 0
     assert "newest release available" in capsys.readouterr().out
+
+
+def test_a_redirect_off_the_allowlist_is_refused_before_it_is_followed(
+        monkeypatch):
+    """REGRESSION. The allowlist was only applied to the final URL, after
+    `urlopen` had already followed the redirect: the other host, or the same
+    one over plain HTTP, had been contacted by the time it was refused."""
+    requested: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - http.server naming
+            requested.append(self.path)
+            if self.path == "/feed":
+                self.send_response(302)
+                self.send_header(
+                    "Location",
+                    f"http://127.0.0.1:{self.server.server_port}/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+        def log_message(self, *args):
+            pass
+
+    # A proxy configured on the machine must not carry a loopback request.
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/feed")
+        with pytest.raises(UpdateError, match="non-HTTPS"):
+            update._open(request, timeout=10)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+    assert requested == ["/feed"]
+
+
+def test_a_redirect_within_the_allowlist_is_followed():
+    handler = update._AllowedRedirects()
+    request = urllib.request.Request(
+        "https://github.com/owenpkent/offloader/releases/download/v1/setup.exe")
+
+    followed = handler.redirect_request(
+        request, None, 302, "Found", {},
+        "https://objects.githubusercontent.com/setup.exe")
+
+    assert followed.full_url == "https://objects.githubusercontent.com/setup.exe"
+    with pytest.raises(UpdateError, match="evil.example"):
+        handler.redirect_request(request, None, 302, "Found", {},
+                                 "https://evil.example/setup.exe")
+
+
+def test_an_oversized_feed_is_refused_not_read(monkeypatch):
+    """The download had a ceiling and the feed, read whole into memory, did
+    not."""
+    monkeypatch.setattr(update, "MAX_FEED_BYTES", 64)
+    read_sizes: list[int] = []
+
+    class Feed(_Response):
+        def read(self, size: int = -1) -> bytes:
+            read_sizes.append(size)
+            return super().read(size)
+
+    monkeypatch.setattr(
+        update, "_open",
+        lambda _request, timeout=None: Feed(b"[" + b" " * 4096 + b"]",
+                                            url=update.FEED_URL))
+
+    with pytest.raises(UpdateError, match="refused"):
+        update.find_release()
+    assert read_sizes == [65]
 
 
 def test_find_release_raises_where_check_returns_none():

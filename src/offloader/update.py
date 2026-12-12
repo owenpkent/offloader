@@ -78,6 +78,10 @@ ALLOWED_HOSTS = frozenset({
 #: make this write to disk.
 MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
 
+#: The same for the feed, which is read into memory. A page of releases is a
+#: few hundred kilobytes.
+MAX_FEED_BYTES = 8 * 1024 * 1024
+
 #: Where an operator is sent when this build cannot update itself.
 RELEASES_PAGE = "https://github.com/owenpkent/offloader/releases"
 
@@ -168,6 +172,24 @@ def _assert_allowed(url: str) -> None:
         raise UpdateError(f"refusing a download from {parsed.hostname!r}")
 
 
+class _AllowedRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect to another scheme or host before it is followed.
+
+    Checking `geturl()` afterwards is too late for the request itself: by then
+    the other host has been contacted, over plain HTTP if that is where the
+    redirect pointed.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _assert_allowed(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(request: urllib.request.Request, *, timeout: int) -> Any:
+    opener = urllib.request.build_opener(_AllowedRedirects)
+    return opener.open(request, timeout=timeout)  # noqa: S310
+
+
 def _fetch_json(url: str, *, timeout: int = 30) -> Any:
     _assert_allowed(url)
     request = urllib.request.Request(
@@ -175,9 +197,13 @@ def _fetch_json(url: str, *, timeout: int = 30) -> Any:
         headers={"Accept": "application/vnd.github+json",
                  "User-Agent": f"Offloader/{__version__}"},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+    with _open(request, timeout=timeout) as response:
         _assert_allowed(response.geturl())
-        return json.loads(response.read().decode("utf-8"))
+        body = response.read(MAX_FEED_BYTES + 1)
+    if len(body) > MAX_FEED_BYTES:
+        raise UpdateError(
+            f"refusing a release feed larger than {MAX_FEED_BYTES} bytes")
+    return json.loads(body.decode("utf-8"))
 
 
 def release_from_feed(payload: Any, *, installed: str = __version__) -> Release | None:
@@ -348,7 +374,7 @@ def _assert_unchanged(path: Path, expected_digest: str, when: str) -> None:
 
 
 def download(release: Release, directory: Path, *,
-             opener: Callable[..., Any] = urllib.request.urlopen,
+             opener: Callable[..., Any] = _open,
              progress: Callable[[int, int], None] | None = None) -> tuple[Path, str]:
     """Stream the installer into `directory`. Returns the staged path and SHA-256.
 
