@@ -48,8 +48,8 @@ becomes the release notes.
 
 A feed that cannot be read is a failure, not an answer. Being offline, an HTTP
 error (including GitHub's 403 or 429 when the unauthenticated rate limit is
-reached), a redirect to a host outside the allowlist, or a body that is not
-the expected JSON makes `offloader update` print the reason to stderr and exit
+reached), a redirect to a host outside the allowlist, a feed larger than
+8 MiB, or a body that is not the expected JSON makes `offloader update` print the reason to stderr and exit
 with status 5. It never prints "the newest release available" in that case:
 reporting a failure as "up to date" would let a broken proxy or a network
 attacker suppress updates indefinitely without anyone noticing. (The library's
@@ -95,8 +95,9 @@ is what makes `1.0.10` look older than `1.0.9`.
 
 | Check | What it stops |
 | --- | --- |
-| HTTPS, and a host allowlist applied **after** redirects | GitHub redirects asset downloads to another domain, so the host that actually serves the bytes is the one that matters |
-| A size ceiling, enforced against `Content-Length` and again while streaming | A hostile or confused feed filling the disk; a truthful `Content-Length` is not something a server owes us |
+| HTTPS, and a host allowlist applied to every redirect before it is followed, and again to the final URL | GitHub redirects asset downloads to another domain, so the host that actually serves the bytes is the one that matters, and a host off the list is never contacted |
+| A size ceiling of 8 MiB on the feed, which is read into memory | A hostile or confused feed exhausting memory |
+| A size ceiling of 500 MiB on the download, enforced against `Content-Length` and again while streaming | A hostile or confused feed filling the disk; a truthful `Content-Length` is not something a server owes us |
 | Staged download: written to `Offloader-Setup-{version}.exe.offloader-partial`, created exclusively, flushed to disk, and given its real name only after the size and signature checks pass | Incomplete or unverified bytes left under a plausible installer name after a failed or interrupted download. Any failure deletes the partial file, and a temporary directory the command created is removed |
 | A download directory, or an existing file at either download name, that is a symlink or junction is refused | A shared `--dir` redirecting where the installer is written |
 | A body shorter than its declared `Content-Length` is refused | A truncated download reaching the signature check |

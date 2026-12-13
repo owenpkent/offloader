@@ -27,6 +27,11 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **The updater followed a redirect before checking where it led.** The host
+  allowlist was applied to the final URL only, so a redirect to another host
+  or to plain HTTP had already been requested when it was refused. Each
+  redirect is now checked before it is followed. The release feed, read into
+  memory, also has a size ceiling.
 - **A different card's manifest could clear a failed card's entry.** When
   card A001 failed a clip and card A002 was offloaded into the same root,
   A002's clip at the same relative path superseded A001's unhashed entry and
