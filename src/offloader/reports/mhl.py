@@ -15,6 +15,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .. import PRODUCT_NAME, __version__
+from ..ascmhl import write_bytes_atomically
 from ..models import Job
 from ..util import xml_safe
 
@@ -116,7 +117,10 @@ def write_mhl(job: Job, path: Path, *, destination_index: int = 0, **_options) -
             ET.SubElement(node, "hashdate").text = _iso(job.finished or job.started)
 
     ET.indent(root, space="  ")
-    ET.ElementTree(root).write(path, encoding="UTF-8", xml_declaration=True)
+    # Staged and renamed, so a failed write cannot leave a truncated manifest
+    # under its final name for `verify` to read as the delivery's record.
+    write_bytes_atomically(
+        path, ET.tostring(root, encoding="UTF-8", xml_declaration=True))
     return path
 
 

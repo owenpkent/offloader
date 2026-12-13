@@ -236,3 +236,113 @@ def test_verify_cli_prints_the_eviction_warning(offloaded, monkeypatch, capsys):
 
     assert cli.main(["verify", str(destination)]) == 0
     assert "warning: could not evict" in capsys.readouterr().out
+
+
+# ------------------------------------------------------- entries with no path
+
+
+def _asc_history(tmp_path: Path):
+    from offloader import ascmhl
+
+    card = tmp_path / "card2"
+    card.mkdir()
+    (card / "good.mov").write_bytes(b"good clip bytes")
+    destination = tmp_path / "asc_dest"
+    job = engine.run(card, engine.OffloadOptions(
+        destinations=[destination], algorithm="xxh3-64",
+        verification=VerificationMode.FULL, thumbnail_count=0, extra_probe=False,
+        job_name="B001"))
+    return destination, ascmhl.write_manifest(job, destination)
+
+
+def test_a_classic_entry_with_no_path_fails_the_manifest(offloaded):
+    _, manifest = offloaded
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(text.replace(
+        "</hashlist>", "<hash><file></file><size>5</size></hash></hashlist>"),
+        encoding="utf-8")
+
+    report = verify.verify_manifest(manifest)
+
+    assert not report.passed
+    assert report.checked == 4
+    assert [v.path for v in report.failures] == [manifest]
+    assert "no path" in report.failures[0].describe()
+    assert manifest.name in report.failures[0].describe()
+
+
+def test_an_asc_entry_with_no_path_fails_the_history(tmp_path: Path):
+    _, manifest = _asc_history(tmp_path)
+    assert verify.verify_manifest(manifest).passed
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(text.replace(
+        "<hashes>", "<hashes>\n    <hash><path size=\"3\"></path></hash>", 1),
+        encoding="utf-8")
+
+    report = verify.verify_manifest(manifest)
+
+    assert not report.passed
+    assert len(report.failures) == 1
+    assert "no path" in report.failures[0].detail
+    assert manifest.name in report.failures[0].detail
+
+
+def test_the_cli_exits_nonzero_for_a_manifest_entry_with_no_path(offloaded):
+    from offloader import cli
+
+    destination, manifest = offloaded
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(text.replace(
+        "</hashlist>", "<hash><file/></hash></hashlist>"), encoding="utf-8")
+
+    assert cli.main(["verify", str(destination), "--quiet"]) == 1
+
+
+# ------------------------------------------------- bounded, safe manifest XML
+
+
+def test_a_manifest_with_an_entity_declaration_is_refused(offloaded):
+    from offloader import cli
+
+    destination, manifest = offloaded
+    text = manifest.read_text(encoding="utf-8")
+    declaration, body = text.split("\n", 1)
+    manifest.write_text(
+        f'{declaration}\n<!DOCTYPE hashlist [<!ENTITY boom "x">]>\n{body}',
+        encoding="utf-8")
+
+    with pytest.raises(ET.ParseError, match="declares a DOCTYPE"):
+        verify.verify_manifest(manifest)
+    assert cli.main(["verify", str(destination), "--quiet"]) == 2
+
+
+def test_a_utf16_manifest_cannot_hide_a_doctype(offloaded):
+    _, manifest = offloaded
+    manifest.write_bytes(
+        '<!DOCTYPE hashlist [<!ENTITY a "b">]><hashlist/>'.encode("utf-16"))
+
+    with pytest.raises(ET.ParseError, match="declares a DOCTYPE"):
+        verify.verify_manifest(manifest)
+
+
+def test_an_oversized_manifest_is_refused(offloaded, monkeypatch):
+    from offloader import ascmhl, cli
+
+    destination, manifest = offloaded
+    monkeypatch.setattr(ascmhl, "MAX_MANIFEST_BYTES", 64)
+
+    with pytest.raises(ET.ParseError, match="limit"):
+        verify.verify_manifest(manifest)
+    assert cli.main(["verify", str(destination), "--quiet"]) == 2
+
+
+def test_an_asc_generation_with_a_doctype_is_refused(tmp_path: Path):
+    _, manifest = _asc_history(tmp_path)
+    text = manifest.read_text(encoding="utf-8")
+    declaration, body = text.split("\n", 1)
+    manifest.write_text(
+        f'{declaration}\n<!DOCTYPE hashlist [<!ENTITY a "b">]>\n{body}',
+        encoding="utf-8")
+
+    with pytest.raises(ET.ParseError):
+        verify.verify_manifest(manifest)

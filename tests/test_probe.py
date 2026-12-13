@@ -196,6 +196,45 @@ def test_probe_survives_garbage_output(tmp_path: Path, monkeypatch):
     assert probe.probe(tmp_path / "clip.mov").container is None
 
 
+def test_non_ascii_ffprobe_output_is_decoded_as_utf8(tmp_path: Path, monkeypatch):
+    """ffprobe writes UTF-8. Decoding it with the locale codepage (cp1252 on
+    Windows) chokes on bytes such as 0x8D and 0x81 and silently drops the clip's
+    whole MediaInfo."""
+    import subprocess
+    import sys
+
+    # "DÍA_Ё" as explicit UTF-8 bytes: C3 8D and D0 81 are undefined in cp1252.
+    name = b"D\xc3\x8dA_\xd0\x81"
+    payload = (
+        b'{"format": {"filename": "' + name + b'.mov", "format_name": "' + name
+        + b'", "duration": "4.0", "tags": {"title": "' + name + b'"}},'
+        b' "streams": [{"codec_type": "video", "codec_name": "h264",'
+        b' "width": 1920, "height": 1080, "avg_frame_rate": "24/1"}]}'
+    )
+    script = tmp_path / "fake_ffprobe.py"
+    script.write_text(
+        "import sys\n"
+        f"sys.stdout.buffer.write({payload!r})\n", encoding="ascii")
+
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        # What the code leaves unsaid, a Windows machine decodes with its code
+        # page. Pinned here so the test means the same on every runner,
+        # including one in UTF-8 mode.
+        kwargs.setdefault("encoding", "cp1252")
+        return real_run([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(probe, "ffprobe_path", lambda: "ffprobe")
+    monkeypatch.setattr(probe.subprocess, "run", run)
+
+    info = probe.probe(tmp_path / "clip.mov")
+
+    assert info.is_video
+    assert info.duration_sec == 4.0
+    assert info.container == name.decode("utf-8")
+
+
 # ------------------------------------------------------------------- audio
 
 

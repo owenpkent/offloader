@@ -287,3 +287,163 @@ def test_a_card_recorded_by_an_earlier_version_still_warns(window, prompts,
 
     assert not window._check_duplicate(source)
     assert any("earlier" in message for _, message in prompts.seen)
+
+
+# ---------------------------------------------------------------- settings
+
+def test_settings_that_are_not_an_object_count_as_empty(tmp_path):
+    path = tmp_path / "settings.json"
+    for payload in ("[1, 2]", '"text"', "7", "null"):
+        path.write_text(payload, encoding="utf-8")
+        assert mw.load_settings(path) == mw.DEFAULT_SETTINGS
+
+    path.write_text('{"mode": "simple"}', encoding="utf-8")
+    assert mw.load_settings(path)["mode"] == "simple"
+
+
+def test_window_opens_when_settings_hold_a_list(qapp, tmp_path, monkeypatch):
+    from offloader import history as history_module
+    from offloader import presets as presets_module
+
+    (tmp_path / "settings.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(presets_module, "config_file", lambda n: tmp_path / n)
+    monkeypatch.setattr(history_module, "config_file", lambda n: tmp_path / n)
+    monkeypatch.setattr(mw, "config_file", lambda n: tmp_path / n)
+    window = mw.MainWindow()
+    window.drives.stop()
+    assert window.settings == mw.DEFAULT_SETTINGS
+    window.close()
+
+
+# ---------------------------------------------------------------- closing
+
+class _StubRunner:
+    """Stands in for the worker thread: still running after any wait."""
+
+    def __init__(self, stops: bool) -> None:
+        self._stops = stops
+
+    def wait(self, _timeout_ms: int) -> bool:
+        return self._stops
+
+    def isRunning(self) -> bool:  # noqa: N802 - Qt naming
+        return not self._stops
+
+
+def _queued_job(window, tmp_path):
+    window.controller._auto_start = False
+    return window.controller.enqueue(_card(tmp_path), Preset(name="p"), "A001")
+
+
+def test_close_is_accepted_when_the_runner_stops_in_time(window, prompts, tmp_path):
+    from PySide6.QtGui import QCloseEvent
+
+    _queued_job(window, tmp_path)
+    prompts.answer(QMessageBox.Yes)
+    window.controller._runner = _StubRunner(stops=True)
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert event.isAccepted()
+    window.controller._runner = None
+
+
+def test_close_waits_for_a_runner_that_will_not_stop(window, prompts, tmp_path,
+                                                     monkeypatch):
+    from PySide6.QtGui import QCloseEvent
+
+    _queued_job(window, tmp_path)
+    prompts.answer(QMessageBox.Yes)
+    window.controller._runner = _StubRunner(stops=False)
+
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert not event.isAccepted()
+    assert "close by itself" in window.statusBar().currentMessage()
+    assert not window.presets.isEnabled() and not window.simple.isEnabled()
+
+    # Progress from the job being cancelled must not replace the explanation.
+    window._update_status()
+    assert "close by itself" in window.statusBar().currentMessage()
+
+    # A second click on close offers a way out, and "no" keeps waiting.
+    quits: list[bool] = []
+    monkeypatch.setattr(window, "_force_quit", lambda: quits.append(True))
+    prompts.answer(QMessageBox.No)
+    again = QCloseEvent()
+    window.closeEvent(again)
+    assert not again.isAccepted()
+    assert prompts.seen[-1][1].startswith("Still cancelling")
+    assert quits == []
+    assert len([s for s in prompts.seen if s[0] == "question"]) == 2
+
+    # New work is refused while the cancel finishes.
+    before = len(window.controller.items)
+    window._enqueue(_card(tmp_path), Preset(name="q", destinations=[tmp_path / "d"]),
+                    "A002")
+    assert len(window.controller.items) == before
+
+    closed: list[bool] = []
+    monkeypatch.setattr(window, "close", lambda: closed.append(True))
+    # The real chain: the thread's `finished` reaches this slot, which finds
+    # nothing it may start and announces the queue idle.
+    window.controller._on_runner_finished()
+    window.controller.queueIdle.emit()
+    assert closed == [True]
+
+    # The automatic close does not ask anything again.
+    prompts.answer(QMessageBox.No)
+    final = QCloseEvent()
+    window.closeEvent(final)
+    assert final.isAccepted()
+    assert len([s for s in prompts.seen if s[0] == "question"]) == 2
+
+
+def test_a_copy_that_never_stops_can_still_be_quit(window, prompts, tmp_path,
+                                                   monkeypatch):
+    """A read that never returns never finishes the runner. Without a way out
+    the window ignored every close and only the task manager ended it."""
+    from PySide6.QtGui import QCloseEvent
+
+    _queued_job(window, tmp_path)
+    prompts.answer(QMessageBox.Yes)
+    window.controller._runner = _StubRunner(stops=False)
+    window.closeEvent(QCloseEvent())
+
+    quits: list[bool] = []
+    monkeypatch.setattr(window, "_force_quit", lambda: quits.append(True))
+    window.closeEvent(QCloseEvent())
+    assert quits == [True]
+    assert "offloader-partial" in prompts.seen[-1][1]
+
+    window.controller._runner = None
+    window._closing_after_cancel = False
+
+
+def test_the_automatic_close_waits_for_an_alert_to_be_read(window, prompts,
+                                                           tmp_path, monkeypatch):
+    """The job being cancelled may end as Failed and raise its alert. Closing
+    from underneath it took the alert away before it could be read."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+
+    _queued_job(window, tmp_path)
+    prompts.answer(QMessageBox.Yes)
+    window.controller._runner = _StubRunner(stops=False)
+    window.closeEvent(QCloseEvent())
+
+    closed: list[bool] = []
+    later: list = []
+    alert = [object()]
+    monkeypatch.setattr(window, "close", lambda: closed.append(True))
+    monkeypatch.setattr(QApplication, "activeModalWidget",
+                        staticmethod(lambda: alert[0]))
+    monkeypatch.setattr(QTimer, "singleShot",
+                        staticmethod(lambda _ms, slot: later.append(slot)))
+
+    window.controller._on_runner_finished()
+    assert closed == [] and len(later) == 1
+
+    alert[0] = None
+    later.pop()()
+    assert closed == [True]

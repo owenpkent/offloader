@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -45,6 +46,17 @@ def _bullets(lines: list[str], limit: int = 12) -> str:
     return text
 
 
+WAITING_TO_CLOSE = ("Finishing the cancel; Offloader will close by itself "
+                    "when it is done.")
+
+
+def load_settings(path: Path) -> dict:
+    """Settings over defaults. Valid JSON that is not an object (a list, a
+    string) counts as empty rather than stopping the window from opening."""
+    stored = read_json(path, {})
+    return {**DEFAULT_SETTINGS, **(stored if isinstance(stored, dict) else {})}
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -52,8 +64,11 @@ class MainWindow(QMainWindow):
         self.resize(1280, 840)
         self.setMinimumSize(980, 640)
 
-        self.settings = {**DEFAULT_SETTINGS,
-                         **read_json(config_file(SETTINGS_FILE), {})}
+        self.settings = load_settings(config_file(SETTINGS_FILE))
+        #: Set when closing had to wait for a runner that did not stop in time.
+        self._closing_after_cancel = False
+        self._close_hooked = False
+        self._close_confirmed = False
         self.store = PresetStore()
         self.controller = QueueController(self)
         self.controller.jobFinished.connect(self._on_job_finished)
@@ -129,6 +144,10 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
         self.statusBar().showMessage(self._environment_summary())
+        if self.store.kept_unreadable_file:
+            self.statusBar().showMessage(
+                "Saved presets could not be read, so the defaults are shown. "
+                "The file is kept, and backed up before any change.", 20000)
 
         self._set_mode(1 if self.settings.get("mode") == "simple" else 0)
         self.drives.start()
@@ -230,6 +249,11 @@ class MainWindow(QMainWindow):
         self._enqueue(source, preset, None)
 
     def _enqueue(self, source: Path, preset: Preset, name: str | None) -> None:
+        if self._closing_after_cancel:
+            self.statusBar().showMessage(
+                "Offloader is finishing the cancel and closing; "
+                "no new jobs can start.", 5000)
+            return
         if not self._check_destinations(source, preset):
             return
         if not self._check_duplicate(source):
@@ -311,6 +335,11 @@ class MainWindow(QMainWindow):
             any(not i.state.is_terminal for i in self.controller.items))
 
     def _update_status(self) -> None:
+        if self._closing_after_cancel:
+            # Progress from the job being cancelled must not replace the only
+            # explanation of why the window is still open.
+            self.statusBar().showMessage(WAITING_TO_CLOSE)
+            return
         running = [i for i in self.controller.items if i.state is JobState.RUNNING]
         queued = [i for i in self.controller.items if i.state is JobState.QUEUED]
         if running:
@@ -374,8 +403,24 @@ class MainWindow(QMainWindow):
             )
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        if self._closing_after_cancel:
+            # Already waiting for the copy to stop. A read that never returns
+            # (a hung reader or share) must not leave the task manager as the
+            # only way out, so a second close offers one.
+            event.ignore()
+            answer = QMessageBox.question(
+                self, "Still cancelling",
+                "Offloader is waiting for the copy in progress to stop, and "
+                "will close by itself when it does.\n\n"
+                "Quit now anyway? A staging file (.offloader-partial) may be "
+                "left at the destination. No finished copy is affected.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer == QMessageBox.Yes and self._closing_after_cancel:
+                self._force_quit()
+            return
         active = [i for i in self.controller.items if not i.state.is_terminal]
-        if active:
+        if active and not self._close_confirmed:
             answer = QMessageBox.question(
                 self, "Offload in progress",
                 f"{len(active)} job(s) are still running or queued.\n\n"
@@ -386,5 +431,37 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self.drives.stop()
-        self.controller.shutdown()
+        if not self.controller.shutdown():
+            # The engine has not reached a checkpoint yet. Destroying the
+            # thread now would abort it mid-cleanup, so wait for it to stop.
+            event.ignore()
+            self._closing_after_cancel = True
+            self.presets.setEnabled(False)
+            self.simple.setEnabled(False)
+            self.statusBar().showMessage(WAITING_TO_CLOSE)
+            self.controller.queueIdle.connect(self._close_after_cancel)
+            self._close_hooked = True
+            return
         event.accept()
+
+    def _close_after_cancel(self) -> None:
+        if self._close_hooked:
+            self.controller.queueIdle.disconnect(self._close_after_cancel)
+            self._close_hooked = False
+        if QApplication.activeModalWidget() is not None:
+            # An alert is on screen, most likely the failure report for the
+            # job that just stopped. Closing now would take it away unread.
+            QTimer.singleShot(250, self._close_after_cancel)
+            return
+        self._closing_after_cancel = False
+        self._close_confirmed = True
+        self.close()
+
+    def _force_quit(self) -> None:
+        """Leave with the worker thread still inside a read.
+
+        Qt aborts the process if a running thread is destroyed, and a thread
+        blocked in the operating system cannot be stopped from here, so the
+        process is ended directly. Only ever reached by an explicit answer.
+        """
+        os._exit(1)

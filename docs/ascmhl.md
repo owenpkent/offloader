@@ -24,7 +24,7 @@ Every hash carries an `action` saying what it *means*:
 
 | action | meaning |
 | --- | --- |
-| `original` | the first hash for this file anywhere in the history |
+| `original` | the first hash for this file anywhere in the history, or the first in a hash format no earlier generation used for it |
 | `verified` | recomputed from the current copy and matched against a previous generation |
 | `failed` | recomputed and **did not** match a previous generation |
 
@@ -115,6 +115,14 @@ between that file and the root.
 The chain file identifies each manifest by its C4 ID (SMPTE ST 2114): a SHA-512
 digest in base58, prefixed `c4`, always 90 characters. It is also available as a
 file checksum in its own right — `--hash c4`.
+
+With `--hash c4` the directory and root hashes are built the way the reference
+implementation's `hasher.py` builds them: each C4 ID is decoded to its 64
+SHA-512 bytes (not hashed as text), the IDs are sorted as strings, and their
+bytes are fed to a fresh C4 hasher. A structure entry is the UTF-8 name followed
+by those bytes. This matches the reference's source; no reference-generated C4
+history has been compared byte for byte here, so interop for C4 directory
+hashes rests on that reading of the code.
 
 The chain is **append-only**. Each generation's entry is written once, when the
 generation is, and pins that manifest's C4 ID as it stood then. Writing the next
@@ -268,8 +276,33 @@ too, rather than each having to rediscover it.
   file reads as a new `original` plus a missing old path.
 - **No flatten operation.** `process` is recorded as `transfer` for an offload;
   `in-place` and `flatten` are defined but only `transfer` is produced.
+- **A hash format new to a file is `original`.** A file is compared with the
+  newest earlier generation that recorded it in the current format, however
+  far back that is. A history that went xxh64, md5, xxh64 still holds the third
+  generation to the first, and a card offloaded again into a root it shares
+  with another card is held to its own earlier generation, not passed over
+  because the newest one lists only the other card. When no generation used
+  the current format for the file there is nothing to compare and the hash is written `original`, not `failed`. That
+  this is the action the spec intends for a new format is not confirmed against
+  the schema; it is the one that does not record a false failure. A mismatch in
+  the same format is still `failed`.
 - **One hash format per manifest.** The format allows several per file; this
   writes the job's algorithm.
+
+## Reading manifests
+
+A manifest or chain file comes off removable media, so it is read through one
+bounded parser (`ascmhl.parse_manifest_xml`): a file over 1 GiB, or one that
+declares a `DOCTYPE` (the only place an entity can be declared), is refused.
+An entry is about 300 bytes, so the limit is a manifest of roughly three and a
+half million files; a larger job's manifest is written but cannot be verified.
+A refusal behaves as a parse error does at each reader: `verify` reports the
+manifest as unreadable (exit 2). The writer is more forgiving, as it always
+was: an earlier generation it cannot read gives it no hashes to compare, so
+the new generation records its files as `original`. A manifest entry with no
+path is a failure in `verify`, never skipped. Generation and classic manifests
+are written to a staging file, flushed and renamed, so a failed write leaves
+no file under the final name.
 
 ## Sources
 

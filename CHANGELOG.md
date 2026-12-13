@@ -27,6 +27,55 @@ project uses [semantic versioning][semver].
 
 ### Fixed
 
+- **A job with no checksum could be reported as Verified.** `--hash none`
+  with `--verify full` or `source-only` compared two empty digests, fell back
+  to the file size, and said "Verified". Such a job now runs as an unverified
+  copy: files are Copied, the job is "Copied", and a warning says nothing was
+  verified. `--paranoid` with no checksum is dropped the same way.
+- **A read-only clip could not be offloaded twice on Windows.** A camera's
+  protect flag was mirrored onto the copy, so the next offload of the card
+  failed that file with "Access is denied" and left a read-only staging file
+  that blocked every later run. The attribute is no longer carried across on
+  Windows, a read-only staging leftover is replaced, and a read-only copy
+  with identical content is replaced. One with different content is left
+  alone and the file fails.
+- **`verify` skipped manifest entries that had no path.** A damaged manifest
+  could report that every file matched. Such an entry now fails `verify`.
+- **Manifests were parsed without limits.** A manifest over 1 GiB, or one
+  declaring a `DOCTYPE`, is now refused as unreadable.
+- **`--hash c4` could not write an ASC MHL history.** Directory hashes
+  treated the C4 ID as hexadecimal and the report failed every time.
+- **A rerun with a different checksum marked every file failed** in the ASC
+  MHL history, permanently. A hash format no earlier generation used for
+  the file is now recorded as `original`; one used further back is still
+  compared.
+- **A manifest could be left half-written.** ASC MHL generations and classic
+  MHL manifests are now written to a staging file and renamed into place.
+- **Non-ASCII clip names lost their metadata and thumbnails on Windows.**
+  ffprobe and ffmpeg output was decoded with the system code page.
+- **A card offloaded again into a folder shared with another card was not
+  compared with its own history.** The ASC MHL writer looked only at the
+  newest generation, which listed the other card, and recorded every file as
+  `original`: a changed file passed and an intact one was not marked
+  `verified`. Each file is now compared with the newest generation that
+  recorded it.
+- **A corrupt BRAW could ask for gigabytes of memory.** A `moov` atom
+  claiming more than 64 MiB is treated as unreadable metadata.
+- **A percent sign in a bare timeline path was decoded.** Only `file:` URLs
+  are percent-decoded now; `Take%41.mov` stays `Take%41.mov`.
+- **A pause or cancel typed from PowerShell was ignored.** A control word
+  saved with a byte-order mark (UTF-8 or UTF-16) is now read.
+- **A transient read error could wipe saved presets.** An unreadable or
+  malformed `presets.json` is no longer overwritten on load; it is kept, and
+  moved to a backup on the next save (`presets.json.bak`, then `.bak2`,
+  `.bak3`, never replacing an earlier one); if it cannot be moved, nothing is
+  written, and the app says when it kept a file it could not read. Wrong-shaped `presets.json` or `settings.json` no longer
+  stops the app from opening.
+- **A job with failed files that was then cancelled showed as Cancelled** in
+  the app. It now shows as Failed, as the CLI already reported it.
+- **Quitting during an offload could tear down a copy mid-cancel.** The
+  window now waits for the cancel to finish and then closes by itself.
+  Closing again offers to quit anyway.
 - **A different card's manifest could clear a failed card's entry.** When
   card A001 failed a clip and card A002 was offloaded into the same root,
   A002's clip at the same relative path superseded A001's unhashed entry and

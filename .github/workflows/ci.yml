@@ -16,6 +16,10 @@ env:
   QT_QPA_PLATFORM: offscreen
   PYTHONUTF8: "1"
 
+# No job here publishes, comments or pushes; the token only needs to read.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: ${{ matrix.os }} / py${{ matrix.python }}

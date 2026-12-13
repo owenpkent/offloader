@@ -127,6 +127,6 @@ Baseline 596 on every page: product and version at x 15, `Page N` at x 702,
 | Item | Reference | Here | Why |
 | --- | --- | --- | --- |
 | Resolution | `1620 x 1080` | `1920 x 1080` | The source file's track header and sample aspect ratio both say 1920 × 1080. The reference value appears to be a ShotPut bug; correctness wins. |
-| Footer text | `ShotPutPro Version … \| Imagine Products, Inc.` | `Offloader Version …` | Own branding. Override with `--footer`-equivalent `footer=` on `write_pdf`. |
+| Footer text | `ShotPutPro Version … \| Imagine Products, Inc.` | `Offloader Version …` | Own branding. Override with `--footer TEXT` (`footer=` on `write_pdf`). |
 | Logo | Imagine Products mark | generated disc | No third-party artwork in the repo. Supply your own with `--logo`. |
 | File order | groups proxies before camera originals | sorted directory walk | The reference's ordering rule is not documented; a sorted walk is deterministic. |

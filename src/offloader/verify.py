@@ -29,7 +29,7 @@ from typing import NamedTuple
 from xml.etree import ElementTree as ET
 
 from . import longpath
-from .ascmhl import ASCMHL_DIRNAME
+from .ascmhl import ASCMHL_DIRNAME, parse_manifest_xml
 from .ascmhl import NAMESPACE as ASCMHL_NAMESPACE
 from .ascmhl import directory_hashes as ascmhl_directory_hashes
 from .ascmhl import existing_manifests as ascmhl_existing_manifests
@@ -297,6 +297,18 @@ class _Entry(NamedTuple):
     #: The earlier ASC MHL generation the entry came from, `None` when it is
     #: the manifest's own. See `_earlier_generation_entries`.
     recorded_in: Path | None = None
+    #: Set when the manifest has an entry that cannot be checked at all, such
+    #: as one with no path. `path` is then the manifest itself, and the entry
+    #: becomes a failure rather than disappearing from the result.
+    problem: str | None = None
+
+
+def _no_path(manifest: Path) -> _Entry:
+    """A manifest entry with no path to check, kept as a failure. Dropping it
+    would let a damaged manifest report that every file matches."""
+    return _Entry(manifest, None, None, None, None, problem=(
+        f"manifest {manifest.name} has an entry with no path, so what it "
+        "recorded cannot be checked"))
 
 
 def _moment(text: str | None) -> _dt.datetime | None:
@@ -318,7 +330,7 @@ def _entries(manifest: Path) -> Iterator[_Entry]:
     (`<hash><path>`, namespaced, and living in an `ascmhl/` folder so its paths
     are relative to the folder above).
     """
-    root = ET.parse(manifest).getroot()
+    root = parse_manifest_xml(manifest)
     if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist":
         yield from _ascmhl_entries(manifest, root)
         return
@@ -326,7 +338,8 @@ def _entries(manifest: Path) -> Iterator[_Entry]:
     base = manifest.parent
     for node in root.iter("hash"):
         relative = node.findtext("file")
-        if not relative:
+        if not relative or not relative.strip():
+            yield _no_path(manifest)
             continue
         size_text = node.findtext("size")
         try:
@@ -422,6 +435,8 @@ def verify_manifest(
     #: Entry index -> why it is not read at all.
     outside: dict[int, str] = {}
     for index, entry in enumerate(entries):
+        if entry.problem:
+            continue
         if parsed is not None and not _inside(entry.path, managed_root):
             outside[index] = (f"outside the history's root {managed_root}: an "
                               "ASC MHL path must stay inside the folder holding "
@@ -509,6 +524,11 @@ def verify_manifest(
         if progress:
             progress(index, len(entries), path)
 
+        if entry.problem:
+            report.verdicts.append(FileVerdict(path, EntryResult.UNREADABLE,
+                                               detail=entry.problem,
+                                               **as_recorded))
+            continue
         if index in outside:
             report.verdicts.append(FileVerdict(path, EntryResult.OUTSIDE,
                                                expected=expected,
@@ -607,7 +627,7 @@ def _ascmhl_root(manifest: Path) -> ET.Element | None:
     Classic MHL 1.1 has no concept of a directory hash, so there is nothing to
     re-check and nothing to read.
     """
-    root = ET.parse(manifest).getroot()
+    root = parse_manifest_xml(manifest)
     return root if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist" else None
 
 
@@ -757,7 +777,8 @@ def _ascmhl_entries(manifest: Path, root: ET.Element) -> Iterator[_Entry]:
 
     for node in root.iter(f"{tag_prefix}hash"):
         path_element = node.find(f"{tag_prefix}path")
-        if path_element is None or not path_element.text:
+        if path_element is None or not (path_element.text or "").strip():
+            yield _no_path(manifest)
             continue
         try:
             size = int(path_element.get("size", ""))
@@ -934,7 +955,7 @@ def _earlier_generation_entries(manifest: Path, own: list[_Entry]) -> _History:
     found: list[_Entry] = []
     for generation in reversed(_earlier_generations(manifest)):
         try:
-            root = ET.parse(generation).getroot()
+            root = parse_manifest_xml(generation)
         except ET.ParseError as exc:
             raise ValueError(f"earlier generation {generation.name} of this "
                              f"history cannot be read: {exc}") from exc
@@ -1138,7 +1159,7 @@ def _recorded_at(manifest: Path) -> _dt.datetime | None:
     later.
     """
     try:
-        root = ET.parse(manifest).getroot()
+        root = parse_manifest_xml(manifest)
     except (OSError, ET.ParseError):
         return None
     return _recorded_at_root(root)
@@ -1169,7 +1190,7 @@ def _recorded_job_name(manifest: Path) -> str | None:
     identity can match it.
     """
     try:
-        root = ET.parse(manifest).getroot()
+        root = parse_manifest_xml(manifest)
     except (OSError, ET.ParseError):
         return None
     if root.tag == f"{{{ASCMHL_NAMESPACE}}}hashlist":

@@ -169,7 +169,8 @@ def _common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--thumbs", type=int, default=4, metavar="N",
                         help="thumbnails per clip, 0 to disable (default: %(default)s)")
     parser.add_argument("--name", default=None,
-                        help="job name (default: source folder name)")
+                        help="job name (default: source folder name, or the "
+                             "volume label for a card offloaded from its root)")
     parser.add_argument("--logo", type=Path, default=None,
                         help="image for the PDF header")
     parser.add_argument("--footer", default=None, metavar="TEXT",
@@ -241,7 +242,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="destination root (repeat for multiple copies)")
     offload.add_argument("--verify", default=VerificationMode.FULL.value,
                          choices=[m.value for m in VerificationMode],
-                         help="verification depth (default: %(default)s)")
+                         help="verification depth (default: %(default)s; "
+                              "with --hash none nothing can be compared, so "
+                              "the job is reported as Copied)")
     offload.add_argument("--flat", action="store_true",
                          help="do not recreate the source folder structure "
                               "(with --timeline, the same as --layout flat)")

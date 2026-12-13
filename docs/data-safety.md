@@ -154,7 +154,18 @@ accidental corruption, not a forger — and it is fast enough to be free next to
 the I/O. If the requirement is tamper evidence rather than integrity, use
 `--hash sha256`.
 
+`--hash none` computes nothing, so there is nothing to compare and nothing is
+verified. A job that asks for `none` together with `--verify full`,
+`--verify source-only` or `--paranoid` runs as an unverified copy: its files are
+reported as Copied, the job as "Copied", and a warning says why. It is never
+reported as Verified on the strength of matching file sizes.
+
 ## Re-verifying later
+
+A manifest that cannot be trusted whole does not verify. An entry with no path
+fails `verify` (it is never skipped), and a manifest over 1 GiB or declaring a
+`DOCTYPE` is refused as unreadable. See "Reading manifests" in
+[ascmhl.md](ascmhl.md).
 
 An offload verifies at the moment it happens. Bit rot, a failing drive, and a
 bad cable on the way to the archive all happen afterwards. That is what the MHL
@@ -468,10 +479,11 @@ and a job named `A001` are one folder on APFS.
 | Destination without room | Checked before queueing; prompts. |
 | Re-offloading a card already pulled | Fingerprinted by source name plus the listing's names and sizes, warned with the earlier job's name and date. Only successful offloads count. |
 | Card pulled mid-copy | `OSError` fails that file; the partial is deleted; other files are unaffected. |
-| Quit during an offload | Confirmed, then cancelled cleanly, partials removed. |
+| Quit during an offload | Confirmed, then cancelled cleanly, partials removed. If the copy has not stopped within five seconds (a stalled drive, slow cleanup), the window stays open, says so, and closes by itself when the cancel has finished. Closing again offers to quit anyway, for a read that never returns; a staging file may then be left behind, never a file under its final name. |
+| Read-only (protected) clip | On Windows the read-only attribute is not carried onto the copy, so the next offload of the same card can replace it and a failed copy can be cleaned up. A read-only copy already at the destination is replaced only when its content is identical; one with different content is left alone and that file fails, even with `--replace-existing`. If the replacement still fails (the copy is open in another program), the attribute is put back. |
 | Cancel | Deletes the in-flight partial rather than leaving plausible-looking media. Pause and cancel are also honoured during the `--paranoid` source reread and the full-verification destination reread, so a cancel there never promotes the file. A CLI job cancelled through `--control-file` exits 130, as Ctrl+C does, and its summary counts the files not attempted. |
 | Timeline offload with references it cannot supply | Missing, ambiguous, offline, unsupported and non-file references, and proxies whose frame counts could not be checked, are listed in the terminal and in the CSV, HTML and PDF reports; the job reads `Incomplete`, never `Verified`, and exits 4. See [timeline.md](timeline.md). |
-| `--control-file` pointing at real data | The control path is validated before anything is written. It may not be inside the source, alias selected timeline media or a destination root, be where a copy would land, or point (symlinks followed) at an existing file that is not empty or one of `run`, `pause`, `cancel`. A control file inside a destination root is allowed. Claiming never truncates anything that is not a control file; the job is refused with `UnsafeControlFile`. |
+| `--control-file` pointing at real data | The control path is validated before anything is written. It may not be inside the source, alias selected timeline media or a destination root, be where a copy would land, or point (symlinks followed) at an existing file that is not empty or one of `run`, `pause`, `cancel`. A control file inside a destination root is allowed. Claiming never truncates anything that is not a control file; the job is refused with `UnsafeControlFile`. The word may be saved as UTF-8, with or without a byte-order mark, or as UTF-16 with one, which is how Windows PowerShell writes it; anything else is read as no opinion. |
 | Report writer crashing | Caught; a bad PDF never changes a file's status. Every failure is recorded on the job, which then reads `Verified, reports failed` rather than `Verified`; the GUI lists the failures when the job finishes and the CLI prints them and exits `5`. |
 | A source folder that cannot be listed | The job fails, naming the folder, and the CLI exits `1`. Its manifests carry an unhashed entry for the folder, so `verify` fails too. It used to be dropped silently and the job read Verified. |
 | A file deleted after the scan | That file fails with "source vanished after scan"; the rest of the job carries on and its paperwork is written. |
@@ -480,6 +492,7 @@ and a job named `A001` are one folder on APFS.
 | A source that already holds `<name>_Reports` | Reports go to `<name>_Reports-2` (or the next free number) with a warning; the copied folder is left as copied. |
 | Same-named clips in different folders | Thumbnail files are named by a hash of each clip's relative path, so one clip's frames never replace another's in the report. |
 | Corrupt config file | Treated as empty. Config must never stand between someone and their card. |
+| `presets.json` that cannot be loaded | The built-in presets are used and the file is kept. The next save moves it aside to `presets.json.bak` (then `.bak2`, `.bak3`, never replacing an earlier one); if it cannot be moved, nothing is written. A damaged or briefly locked presets file is never overwritten. |
 | Two source files mapping to one destination path | Refused before a byte moves, naming both sources. See below. |
 | Metadata that will not parse | The file still copies and verifies; only its metadata is lost, and the job carries a warning. |
 | A directory symlink or junction in the source | Never entered, and each one skipped is named in a warning. Nothing under it was copied, so it fails the job like a folder that could not be listed: the CLI exits `1` and each manifest gets an unhashed entry for it. A junction pointing at its own parent cannot loop, and an alias listed before its target (`A_alias -> Z_real`) can no longer claim the real folder: the real folder is always scanned under its real name. Cloud-storage placeholder folders are reparse points too but are real folders, so only links (name-surrogate reparse points) are skipped. |
@@ -671,6 +684,10 @@ but not everything was verified (unresolved timeline references, an empty
 source, an all-skipped `--skip-existing` rerun), `5` the copies verified but a
 report or manifest could not be written, `130` cancelled (Ctrl+C or a
 control-file cancel). The full table is in the README.
+
+A job run with `--hash none` is Copied whatever `--verify` says, with a
+warning, and exits `0` the same way. A script that needs proof of the copy
+must not pass `--hash none`.
 
 ## Sources
 

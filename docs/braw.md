@@ -68,8 +68,9 @@ A001/Proxy/A001_08041254_C001.mp4      258 MB     <- same stem
 ```
 
 Matching is by stem across a set of candidate directories (`Proxy`, `proxy`,
-`Proxies`, beside the original), so it survives the usual naming variations. When
-no proxy exists the clip falls back to the placeholder icon rather than failing.
+`Proxies`, `proxies`, `PROXY`, or beside the original), so it survives the
+usual naming variations. When no proxy exists the clip falls back to the
+placeholder icon rather than failing.
 
 Because proxies are copied before the originals by default, the matching proxy
 is normally already on the destination by the time its clip is probed, so the
@@ -123,6 +124,10 @@ size is a claim and the buffer is the fact:
 - The `moov` read is clamped to the bytes actually present. The extended-size
   header can claim up to 2^64, and asking the allocator for that is its own
   kind of failure.
+  It is also capped at `MAX_MOOV_BYTES` (64 MiB, far above a real moov): a
+  larger claim, including size 0 on a huge file, is treated as unreadable
+  metadata, so `read_info` returns None. `check_container` is unaffected and
+  still reports such a clip as having a moov.
 - Sensor dimensions arrive as a raw IEEE 754 pair, so they can decode to NaN or
   infinity. Neither survives `int()`, and both are rejected.
 
@@ -189,5 +194,6 @@ on it.
   information is a parse away.
 - **Spanned clips** (a single take split across files) are treated as separate
   files. Blackmagic does not normally span, but a very long take can.
-- **`.sidecar` files** are copied like any other file but are not linked to
-  their clip in the report, so a missing one is not flagged.
+- **`.sidecar` files** are linked to their clip by stem, and a clip that
+  copies while its sidecar does not is a job warning. A stem shared by two
+  clips in different folders is left unlinked, so that case is not flagged.

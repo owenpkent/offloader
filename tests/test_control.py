@@ -362,6 +362,49 @@ def test_invalid_utf8_in_the_control_file_is_no_opinion(tmp_path: Path):
     assert control.read() is None
 
 
+@pytest.mark.parametrize("data, word", [
+    (b"\xef\xbb\xbfpause\r\n", "pause"),
+    ("\ufeffpause\r\n".encode("utf-16-le"), "pause"),
+    ("\ufeffcancel\n".encode("utf-16-be"), "cancel"),
+])
+def test_a_control_word_saved_with_a_byte_order_mark_is_honoured(
+        tmp_path: Path, data: bytes, word: str):
+    """REGRESSION. Windows PowerShell's `echo pause > job.control` writes
+    UTF-16 with a mark, and `Set-Content -Encoding utf8` a marked UTF-8. Both
+    were read as damage, so the pause or cancel was silently ignored."""
+    path = tmp_path / "job.control"
+    control = engine.FileControl(path, poll=0.0)
+
+    path.write_bytes(data)
+    assert control.read() == word
+
+
+@pytest.mark.parametrize("data", [
+    "pause".encode("utf-16-le"),                # no mark: not guessed at
+    "\ufeffpause".encode("utf-16-le")[:-1],     # cut off mid-character
+    "\ufeffpaus".encode("utf-16-le"),           # cut off mid-word
+    b"\xef\xbb\xbf",                            # a mark and nothing else
+])
+def test_a_marked_control_file_that_is_incomplete_is_no_opinion(
+        tmp_path: Path, data: bytes):
+    path = tmp_path / "job.control"
+    control = engine.FileControl(path, poll=0.0)
+
+    path.write_bytes(data)
+    assert control.read() is None
+
+
+def test_claim_takes_over_a_control_file_saved_as_utf16(tmp_path: Path):
+    """Otherwise the job after one paused from PowerShell is refused, with the
+    stale word described as "not a control word"."""
+    path = tmp_path / "job.control"
+    path.write_bytes("\ufeffpause\r\n".encode("utf-16-le"))
+
+    engine.FileControl(path, poll=0.0).claim()
+
+    assert path.read_bytes() == b"run\n"
+
+
 def test_a_damaged_control_file_leaves_a_paused_job_paused(tmp_path: Path):
     path = tmp_path / "job.control"
     control = engine.FileControl(path, poll=0.0)

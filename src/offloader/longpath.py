@@ -152,6 +152,10 @@ def copystat(source: os.PathLike | str, target: os.PathLike | str) -> None:
     shutil.copystat(extended(source), extended(target))
 
 
+def chmod(path: os.PathLike | str, mode: int) -> None:
+    os.chmod(extended(path), mode)
+
+
 def exists(path: os.PathLike | str) -> bool:
     try:
         os.stat(extended(path))

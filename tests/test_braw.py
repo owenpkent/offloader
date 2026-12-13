@@ -206,6 +206,41 @@ def test_metadata_is_read_without_touching_the_media(tmp_path: Path):
     assert sum(reads) < 1_000_000, f"read {sum(reads):,} bytes of a 40 MB file"
 
 
+def test_an_oversized_moov_claim_is_not_read(tmp_path: Path, monkeypatch):
+    """A moov header claiming more than the cap is metadata we decline to read,
+    not an allocation of the claimed (or file) size."""
+    monkeypatch.setattr(braw, "MAX_MOOV_BYTES", 1024)
+    # Size 0 means "to end of file": a 5 KB trailer after the header.
+    path = tmp_path / "hostile.braw"
+    path.write_bytes(
+        _atom(b"wide", b"") + struct.pack(">I", 0) + b"moov" + b"\0" * 5000)
+    reads: list[int] = []
+
+    with open(path, "rb") as handle:
+        real_read = handle.read
+
+        class Counting:
+            def seek(self, *args):
+                return handle.seek(*args)
+
+            def read(self, size=-1):
+                reads.append(size)
+                return real_read(size)
+
+        assert braw._find_moov(Counting(), path.stat().st_size) is None
+
+    assert all(0 <= n <= 16 for n in reads), reads
+    assert braw.read_info(path) is None
+    # Still a moov as far as the container check is concerned.
+    assert braw.check_container(path).state is braw.ContainerState.OK
+
+
+def test_a_moov_under_the_cap_still_parses(tmp_path: Path):
+    clip = write_braw(tmp_path / "ok.braw")
+    assert braw.read_info(clip) is not None
+    assert braw.MAX_MOOV_BYTES >= 64 * 1024 * 1024
+
+
 # ------------------------------------------------------------------ integrity
 
 

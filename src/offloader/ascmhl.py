@@ -28,7 +28,13 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from . import PRODUCT_NAME, __version__, longpath
-from .hashers import ALGORITHMS, c4_of_bytes, get_algorithm, new_hasher
+from .hashers import (
+    _C4_ALPHABET,
+    ALGORITHMS,
+    c4_of_bytes,
+    get_algorithm,
+    new_hasher,
+)
 from .models import Job
 from .util import xml_safe
 
@@ -47,6 +53,12 @@ PROCESS_FLATTEN = "flatten"
 ACTION_ORIGINAL = "original"
 ACTION_VERIFIED = "verified"
 ACTION_FAILED = "failed"
+
+#: The largest manifest or chain file read. An entry is about 300 bytes with a
+#: realistic path, so this is a job of some three and a half million files; it
+#: exists so a file on a removable card cannot make the reader allocate without
+#: limit. The element tree costs several times the file's size in memory.
+MAX_MANIFEST_BYTES = 1024 * 1024 * 1024
 
 _MANIFEST_PATTERN = re.compile(r"^(\d{4,})_.*\.mhl$", re.IGNORECASE)
 
@@ -76,6 +88,46 @@ def job_name_from(root: ET.Element) -> str | None:
     return text[len(JOB_COMMENT_PREFIX):].strip() or None
 
 
+def parse_manifest_xml(path: Path | str) -> ET.Element:
+    """The root element of a manifest or chain file, read with limits.
+
+    A manifest comes off removable media, and ElementTree expands internal
+    entities, so a hand-made one could ask for gigabytes of nested entities.
+    An entity can only be declared inside a doctype and no real MHL writer
+    emits one, so a doctype is refused, as is a file over
+    `MAX_MANIFEST_BYTES`. A refusal raises `ET.ParseError`, exactly what an
+    unparseable file raises, so every caller treats it the way it already
+    treats a manifest it cannot read. `OSError` passes through as it always
+    did.
+
+    The parser itself reports the doctype, before anything declared in it can
+    be used, so the check cannot be hidden by an encoding and is not fooled by
+    the word appearing in a comment or a filename.
+    """
+    name = Path(path).name
+
+    class _Refusing(ET.TreeBuilder):
+        def doctype(self, *_declaration: object) -> None:
+            raise ET.ParseError(
+                f"{name} declares a DOCTYPE, which a manifest never needs; "
+                "it was not read")
+
+    parser = ET.XMLParser(target=_Refusing())
+    read = 0
+    with open(path, "rb") as stream:
+        while True:
+            block = stream.read(1024 * 1024)
+            if not block:
+                break
+            read += len(block)
+            if read > MAX_MANIFEST_BYTES:
+                raise ET.ParseError(
+                    f"{name} is larger than the {MAX_MANIFEST_BYTES} byte "
+                    "limit for a manifest and was not read")
+            parser.feed(block)
+    return parser.close()
+
+
 def _utc(when: _dt.datetime | float) -> _dt.datetime:
     if isinstance(when, (int, float)):
         when = _dt.datetime.fromtimestamp(when, tz=_dt.timezone.utc)
@@ -99,19 +151,37 @@ def manifest_filename(sequence: int, folder_name: str,
 # ------------------------------------------------------------------ hashing
 
 
+def _digest_bytes(digest: str, algorithm_key: str) -> bytes:
+    """The raw bytes a digest stands for. Hex for most formats; a C4 ID is
+    base58 text, decoded to its 64 SHA-512 bytes, which is what the reference
+    implementation (`ascmhl/hasher.py`, `C4.bytes_from_string_digest`) feeds
+    into a hash of hashes."""
+    if algorithm_key != "c4":
+        return bytes.fromhex(digest)
+    if len(digest) != 90 or not digest.startswith("c4"):
+        raise ValueError(f"not a C4 ID: {digest!r}")
+    value = 0
+    for character in digest[2:]:
+        value = value * 58 + _C4_ALPHABET.index(character)
+    try:
+        return value.to_bytes(64, "big")
+    except OverflowError:
+        raise ValueError(f"not a C4 ID: {digest!r}") from None
+
+
 def hash_of_hashes(digests: list[str], algorithm_key: str) -> str:
     """Appendix G: sort the hashes lexicographically, write their bytes into a
     fresh generator, digest."""
     hasher = new_hasher(algorithm_key)
     for digest in sorted(digests):
-        hasher.update(bytes.fromhex(digest))
+        hasher.update(_digest_bytes(digest, algorithm_key))
     return hasher.hexdigest()
 
 
 def _structure_entry(name: str, digest: str, algorithm_key: str) -> str:
     """A child's encoded name concatenated with its encoded hash, hashed."""
     hasher = new_hasher(algorithm_key)
-    hasher.update(name.encode("utf-8") + bytes.fromhex(digest))
+    hasher.update(name.encode("utf-8") + _digest_bytes(digest, algorithm_key))
     return hasher.hexdigest()
 
 
@@ -287,7 +357,7 @@ def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
     """
     result: dict[str, dict[str, str]] = {}
     try:
-        root = ET.parse(manifest).getroot()
+        root = parse_manifest_xml(manifest)
     except (ET.ParseError, OSError):
         return result
 
@@ -308,9 +378,37 @@ def read_manifest_hashes(manifest: Path) -> dict[str, dict[str, str]]:
     return result
 
 
-def _previous_hashes(root: Path) -> dict[str, dict[str, str]]:
-    manifests = existing_manifests(root)
-    return read_manifest_hashes(manifests[-1]) if manifests else {}
+class _EarlierHashes:
+    """What the history already holds for the files a new generation lists.
+
+    A file is compared with the newest earlier generation that recorded it in
+    the format being written. The newest generation alone is not enough in
+    two ordinary cases, and calling the hash `original` in either would pass
+    a changed file: a history that went xxh64, md5, xxh64 still has an xxh64
+    value to hold the third generation to, and a root shared by two cards has
+    generations that do not list the other card's files at all. Older
+    generations are read only when the newest one does not settle it.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._manifests = existing_manifests(root)
+        self.newest: dict[str, dict[str, str]] = (
+            read_manifest_hashes(self._manifests[-1]) if self._manifests else {})
+        self._older: list[dict[str, dict[str, str]]] = []
+
+    def digest(self, key: str, tag: str) -> str | None:
+        """The newest earlier `tag` digest of `key`, or None when no
+        generation holds one."""
+        found = self.newest.get(key, {}).get(tag)
+        if found is not None:
+            return found
+        for position, manifest in enumerate(reversed(self._manifests[:-1])):
+            if position == len(self._older):
+                self._older.append(read_manifest_hashes(manifest))
+            found = self._older[position].get(key, {}).get(tag)
+            if found is not None:
+                return found
+        return None
 
 
 # ------------------------------------------------------------------ writing
@@ -357,10 +455,28 @@ def _serialise(element: ET.Element) -> bytes:
     return (declaration + body + "\n").encode("utf-8")
 
 
+def write_bytes_atomically(path: Path, payload: bytes) -> None:
+    """Write `payload` so that `path` holds either all of it or does not exist
+    (or keeps its old content). The bytes go to a uniquely named file beside
+    it, which is flushed to the device and then renamed over `path`, so a
+    crash or a full disk leaves at most a stray `.tmp`, never a truncated file
+    under a plausible final name. The staging file is removed on failure."""
+    path = Path(path)
+    longpath.makedirs(path.parent)
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with longpath.open_binary(temporary, "xb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        longpath.replace(temporary, path)
+    except BaseException:
+        _discard(temporary)
+        raise
+
+
 def _indent_and_write(element: ET.Element, path: Path) -> None:
-    payload = _serialise(element)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
+    write_bytes_atomically(path, _serialise(element))
 
 
 _SE_FILE_OBJECT = 1
@@ -878,7 +994,7 @@ def _read_chain(path: Path) -> list[tuple[str, str, str]] | None:
     strings that were written, so they can be written back unchanged.
     """
     try:
-        root = ET.parse(path).getroot()
+        root = parse_manifest_xml(path)
     except (ET.ParseError, OSError):
         return None
     if root.tag != f"{{{DIRECTORY_NAMESPACE}}}ascmhldirectory":
@@ -1006,7 +1122,7 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
     algorithm = get_algorithm(algorithm_key)
     tag = algorithm.mhl_tag or "xxh64"
 
-    previous = _previous_hashes(root)
+    history = _EarlierHashes(root)
     # rel, digest ("" when none was taken), size, mtime, action
     entries: list[tuple[Path, str, int | None, float | None, str]] = []
 
@@ -1032,15 +1148,22 @@ def write_manifest(job: Job, root: Path, *, destination_index: int = 0,
         key = relative.as_posix()
         if row.failed or not digest:
             action = ACTION_FAILED
-        elif key in previous:
-            # Case-folded for hex, exact for C4: another tool's uppercase hex
-            # describes the same bytes, and calling it a mismatch would write
-            # a false failure permanently into the chain of custody.
-            earlier = previous[key].get(tag)
-            action = (ACTION_VERIFIED if earlier is not None and compare(earlier, digest)
-                      else ACTION_FAILED)
         else:
-            action = ACTION_ORIGINAL
+            earlier = history.digest(key, tag)
+            if earlier is None:
+                # No generation holds this file in this format: it is new to
+                # the history, or new in the format. Either way there is
+                # nothing to compare, which is a first hash and not a
+                # mismatch; calling it `failed` would write a false failure
+                # into the chain permanently.
+                action = ACTION_ORIGINAL
+            else:
+                # Case-folded for hex, exact for C4: another tool's uppercase
+                # hex describes the same bytes, and calling it a mismatch
+                # would write a false failure permanently into the chain of
+                # custody.
+                action = (ACTION_VERIFIED if compare(earlier, digest)
+                          else ACTION_FAILED)
         entries.append((relative, digest, row.size, row.modified, action))
 
     manifest = ET.Element("hashlist", {"version": VERSION, "xmlns": NAMESPACE})

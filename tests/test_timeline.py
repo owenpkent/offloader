@@ -554,6 +554,9 @@ def test_read_then_resolve_end_to_end(tmp_path: Path, library: Path):
      "/Volumes/Edit 14TB/Shop Machines.mp4"),
     # A bare path, from a hand-edited file.
     ("E:/Media/a.mov", "E:/Media/a.mov"),
+    # A bare path is not a URL, so a percent sign in it is part of the name.
+    ("E:/Media/Take%41.mov", "E:/Media/Take%41.mov"),
+    ("/Volumes/Edit/100%25 final.mov", "/Volumes/Edit/100%25 final.mov"),
 ])
 def test_file_urls_survive_both_platforms(url: str, expected: str):
     """Pure function, so it runs identically on every runner."""

@@ -8,10 +8,13 @@ colour so a crew can tell "dailies" from "archive" at a glance on a busy cart.
 from __future__ import annotations
 
 import datetime as _dt
+import json
+import os
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .config import config_file, read_json, write_json
+from .config import config_file, write_json
 from .engine import DEFAULT_EXCLUDES, OffloadOptions
 from .hashers import ALGORITHMS
 from .models import Profile, VerificationMode
@@ -194,7 +197,8 @@ class Preset:
 
         return cls(
             name=str(value("name", "Untitled")) or "Untitled",
-            destinations=[Path(p) for p in as_list("destinations")],
+            destinations=[Path(p) for p in as_list("destinations")
+                          if isinstance(p, str)],
             algorithm=algorithm,
             verification=verification,
             profile=profile,
@@ -216,7 +220,8 @@ class Preset:
             retry_attempts=as_int("retry_attempts", 3),
             retry_wait=as_float("retry_wait", 2.0),
             color=str(value("color", PRESET_COLORS[0])),
-            logo=Path(data["logo"]) if data.get("logo") else None,
+            logo=(Path(data["logo"])
+                  if isinstance(data.get("logo"), str) and data["logo"] else None),
             footer=data.get("footer"),
             use_count=as_int("use_count", 0),
             last_used=data.get("last_used"),
@@ -251,18 +256,103 @@ class PresetStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or config_file(PRESETS_FILE)
         self.presets: list[Preset] = []
+        #: True when a file exists on disk that `load` could not use. The
+        #: in-memory defaults must not silently replace it: the first save
+        #: moves it aside to `.bak` first.
+        self._unloaded_file = False
         self.load()
 
     def load(self) -> None:
-        payload = read_json(self.path, None)
-        if payload is None:
+        self._unloaded_file = False
+        try:
+            text = self._read()
+        except FileNotFoundError:
             self.presets = default_presets()
             self.save()
             return
-        self.presets = [Preset.from_dict(item) for item in payload]
+        except (OSError, ValueError):
+            # A lock, a permissions error or a flaky share is not "no
+            # presets": the file may be perfectly good.
+            self._use_defaults_keeping_file()
+            return
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            self._use_defaults_keeping_file()
+            return
+        presets = self._parse(payload)
+        if presets is None:
+            self._use_defaults_keeping_file()
+            return
+        self.presets = presets
+
+    #: How often, and how far apart, a read that failed is tried again. A
+    #: virus scanner or a sync client holds a small file for milliseconds.
+    READ_ATTEMPTS = 3
+    READ_RETRY_SECONDS = 0.1
+
+    def _read(self) -> str:
+        for attempt in range(1, self.READ_ATTEMPTS + 1):
+            try:
+                return self.path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                raise
+            except OSError:
+                if attempt == self.READ_ATTEMPTS:
+                    raise
+                time.sleep(self.READ_RETRY_SECONDS)
+        raise AssertionError("unreachable")
+
+    @staticmethod
+    def _parse(payload: object) -> list[Preset] | None:
+        """Presets from a decoded file, or None when it is not usable."""
+        if not isinstance(payload, list):
+            return None
+        presets: list[Preset] = []
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            try:
+                presets.append(Preset.from_dict(item))
+            except Exception:            # noqa: BLE001 - one bad preset
+                # A field of a type nobody anticipated costs that preset, not
+                # the others and not the app.
+                continue
+        if payload and not presets:
+            return None
+        return presets
+
+    def _use_defaults_keeping_file(self) -> None:
+        self.presets = default_presets()
+        self._unloaded_file = True
+
+    @property
+    def kept_unreadable_file(self) -> bool:
+        """Whether a presets file is on disk that could not be loaded. It is
+        kept as it is until the next save moves it to a backup."""
+        return self._unloaded_file
+
+    def _backup_path(self) -> Path:
+        """A backup name nothing is using: an earlier backup is somebody's
+        presets too."""
+        candidate = self.path.with_suffix(self.path.suffix + ".bak")
+        number = 1
+        while candidate.exists():
+            number += 1
+            candidate = self.path.with_suffix(f"{self.path.suffix}.bak{number}")
+        return candidate
 
     def save(self) -> None:
+        if self._unloaded_file:
+            # The file on disk was never loaded, so writing over it would
+            # destroy it. It is moved aside first, and if that cannot be done
+            # nothing is written: the caller sees the error instead.
+            try:
+                os.replace(self.path, self._backup_path())
+            except FileNotFoundError:
+                pass
         write_json(self.path, [preset.to_dict() for preset in self.presets])
+        self._unloaded_file = False
 
     # ---------------------------------------------------------------- CRUD
     def add(self, preset: Preset) -> Preset:

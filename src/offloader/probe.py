@@ -197,6 +197,10 @@ def _probe(path: Path, timeout: float) -> MediaInfo:
              "-show_format", "-show_streams", str(path)],
             capture_output=True,
             text=True,
+            # ffprobe writes UTF-8; the locale codepage (cp1252) cannot decode
+            # every byte of it and would drop the whole document.
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
         )
         data = json.loads(proc.stdout or "{}")
