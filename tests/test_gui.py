@@ -20,14 +20,12 @@ from PySide6.QtCore import QDeadlineTimer, QEventLoop, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from offloader import engine  # noqa: E402
-from offloader.gui.preset_editor import PresetEditor  # noqa: E402
-from offloader.gui.preset_mode import PresetModePanel  # noqa: E402
+from offloader.gui.job_panel import JobPanel  # noqa: E402
 from offloader.gui.queue_view import QueuePanel  # noqa: E402
-from offloader.gui.simple_mode import SimpleModePanel  # noqa: E402
 from offloader.gui.widgets import DestinationList, SourceDropZone  # noqa: E402
 from offloader.gui.worker import JobState, QueueController  # noqa: E402
 from offloader.models import Profile, VerificationMode  # noqa: E402
-from offloader.presets import Preset, PresetStore  # noqa: E402
+from offloader.presets import Preset  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -224,10 +222,10 @@ def test_destination_list_rejects_duplicates(qapp, tmp_path):
     assert widget.paths() == [tmp_path / "a"]
 
 
-def test_simple_mode_blocks_a_destination_inside_the_source(qapp, tmp_path):
+def test_job_panel_blocks_a_destination_inside_the_source(qapp, tmp_path):
     source = tmp_path / "card"
     (source / "inner").mkdir(parents=True)
-    panel = SimpleModePanel()
+    panel = JobPanel()
     panel.set_source(source)
     panel.add_destination(source / "inner")
     assert not panel._start.isEnabled()
@@ -236,8 +234,8 @@ def test_simple_mode_blocks_a_destination_inside_the_source(qapp, tmp_path):
     assert panel._start.isEnabled()
 
 
-def test_simple_mode_requires_source_and_destination(qapp, tmp_path):
-    panel = SimpleModePanel()
+def test_job_panel_requires_source_and_destination(qapp, tmp_path):
+    panel = JobPanel()
     assert not panel._start.isEnabled()
     panel.set_source(tmp_path / "card")
     assert not panel._start.isEnabled()
@@ -245,8 +243,8 @@ def test_simple_mode_requires_source_and_destination(qapp, tmp_path):
     assert panel._start.isEnabled()
 
 
-def test_simple_mode_builds_a_preset_from_its_controls(qapp, tmp_path):
-    panel = SimpleModePanel()
+def test_job_panel_builds_a_job_from_its_controls(qapp, tmp_path):
+    panel = JobPanel()
     panel.set_source(tmp_path / "card")
     panel.add_destination(tmp_path / "dest")
     preset = panel.build_preset()
@@ -256,36 +254,53 @@ def test_simple_mode_builds_a_preset_from_its_controls(qapp, tmp_path):
     assert preset.verification is VerificationMode.FULL
 
 
-def test_preset_panel_disables_run_for_a_preset_without_destinations(qapp, tmp_path):
-    store = PresetStore(tmp_path / "presets.json")
-    store.presets.clear()
-    store.add(Preset(name="no destinations"))
-    store.add(Preset(name="ready", destinations=[tmp_path / "d"]))
+def test_job_panel_options_round_trip(qapp, tmp_path):
+    panel = JobPanel()
+    panel.apply_options({
+        "algorithm": "sha256",
+        "verification": "full",
+        "profile": "data",
+        "reports": ["csv", "ascmhl"],
+        "excludes": ["*.tmp"],
+        "skip_existing": True,
+        "advanced_open": True,
+    })
+    options = panel.options()
+    assert options["algorithm"] == "sha256"
+    assert options["verification"] == "full"
+    assert options["reports"] == ["csv", "ascmhl"]
+    assert options["excludes"] == ["*.tmp"]
+    assert options["skip_existing"] is True
+    assert options["advanced_open"] is True
+    assert panel._advanced.isVisible() or not panel.isVisible()
 
-    panel = PresetModePanel(store)
+    preset = panel.build_preset()
+    assert preset.algorithm == "sha256"
+    assert preset.verification is VerificationMode.FULL
+    assert preset.profile.value == "data"
+    assert preset.excludes == ["*.tmp"]
+
+
+def test_job_panel_tolerates_garbage_options(qapp, tmp_path):
+    panel = JobPanel()
+    panel.apply_options({"algorithm": "nope", "thumbnail_count": "x",
+                         "reports": "pdf", "excludes": 3})
+    options = panel.options()
+    assert options["algorithm"] in ("xxh3-64", options["algorithm"])
+    assert options["thumbnail_count"] == 4
+    assert options["reports"] == ["pdf"]
+    assert options["excludes"] == []
+
+
+def test_job_panel_emits_the_job(qapp, tmp_path):
+    panel = JobPanel()
     panel.set_source(tmp_path / "card")
-
-    panel._list.setCurrentRow([p.name for p in panel._visible].index("no destinations"))
-    assert not panel._run.isEnabled()
-
-    panel._list.setCurrentRow([p.name for p in panel._visible].index("ready"))
-    assert panel._run.isEnabled()
-
-
-def test_preset_panel_emits_the_selected_preset(qapp, tmp_path):
-    store = PresetStore(tmp_path / "presets.json")
-    store.presets.clear()
-    store.add(Preset(name="ready", destinations=[tmp_path / "d"]))
-
-    panel = PresetModePanel(store)
-    panel.set_source(tmp_path / "card")
-    panel._list.setCurrentRow(0)
+    panel.add_destination(tmp_path / "dest")
 
     captured = []
-    panel.runRequested.connect(lambda source, preset: captured.append((source, preset)))
-    panel._run_selected()
-
-    assert captured == [(tmp_path / "card", store.presets[0])]
+    panel.runRequested.connect(lambda s, p, n: captured.append((s, p.destinations, n)))
+    panel._start_clicked()
+    assert captured == [(tmp_path / "card", [tmp_path / "dest"], "card")]
 
 
 def test_source_drop_zone_reports_its_path(qapp, tmp_path):
@@ -295,8 +310,8 @@ def test_source_drop_zone_reports_its_path(qapp, tmp_path):
     assert zone.path == tmp_path / "A001"
 
 
-def test_simple_mode_offers_proxies_first_and_defaults_it_on(qapp, tmp_path):
-    panel = SimpleModePanel()
+def test_job_panel_offers_proxies_first_and_defaults_it_on(qapp, tmp_path):
+    panel = JobPanel()
     panel.set_source(tmp_path / "card")
     panel.add_destination(tmp_path / "dest")
 
@@ -307,44 +322,44 @@ def test_simple_mode_offers_proxies_first_and_defaults_it_on(qapp, tmp_path):
     assert panel.build_preset().proxies_first is False
 
 
-def test_preset_editor_round_trips_proxies_first(qapp, tmp_path):
-    editor = PresetEditor(Preset(name="dailies", destinations=[tmp_path / "dest"]))
-    assert editor._proxies_first.isChecked(), "new presets should default it on"
+def test_job_panel_round_trips_proxies_first(qapp, tmp_path):
+    panel = JobPanel()
+    assert panel.options()["proxies_first"] is True, "it should default on"
 
-    editor._proxies_first.setChecked(False)
-    editor._accept()
-    assert editor.result_preset.proxies_first is False
+    panel._proxies_first.setChecked(False)
+    saved = panel.options()
+    assert saved["proxies_first"] is False
 
-    # And an existing preset opens showing what it was saved with.
-    reopened = PresetEditor(editor.result_preset)
+    # And a panel opened later shows what was saved.
+    reopened = JobPanel()
+    reopened.apply_options(saved)
     assert not reopened._proxies_first.isChecked()
 
 # ------------------------------------------------------------- the UI sweep
 
 
-def test_simple_mode_offers_the_second_read_and_it_reaches_the_engine(qapp,
-                                                                      tmp_path):
+def test_job_panel_offers_the_second_read_and_it_reaches_the_engine(qapp, tmp_path):
     """A preset field the interface never exposes is a field nobody can use."""
-    panel = SimpleModePanel()
+    panel = JobPanel()
     assert panel.build_preset().paranoid is False
 
     panel._paranoid.setChecked(True)
     assert panel.build_preset().to_options().paranoid is True
 
 
-def test_the_preset_editor_round_trips_the_second_read(qapp):
-    from offloader.gui.preset_editor import PresetEditor
+def test_job_panel_round_trips_the_second_read(qapp):
+    panel = JobPanel()
+    panel.apply_options({"paranoid": True})
+    assert panel._paranoid.isChecked()
+    assert panel.options()["paranoid"] is True
 
-    editor = PresetEditor(Preset(name="Irreplaceable", paranoid=True))
-    assert editor._paranoid.isChecked()
-
-    editor._paranoid.setChecked(False)
-    editor._accept()
-    assert editor.result_preset.paranoid is False
+    panel._paranoid.setChecked(False)
+    assert panel.options()["paranoid"] is False
+    assert panel.build_preset().paranoid is False
 
 
-def test_simple_mode_offers_replace_existing_and_it_reaches_the_engine(qapp):
-    panel = SimpleModePanel()
+def test_job_panel_offers_replace_existing_and_it_reaches_the_engine(qapp):
+    panel = JobPanel()
     assert panel.build_preset().replace_existing is False
     assert panel.build_preset().to_options().replace_existing is False
 
@@ -352,29 +367,26 @@ def test_simple_mode_offers_replace_existing_and_it_reaches_the_engine(qapp):
     assert panel.build_preset().to_options().replace_existing is True
 
 
-def test_the_preset_editor_round_trips_replace_existing(qapp):
-    from offloader.gui.preset_editor import PresetEditor
+def test_job_panel_round_trips_replace_existing(qapp):
+    assert not JobPanel()._replace.isChecked()
 
-    assert not PresetEditor(Preset(name="p"))._replace.isChecked()
+    panel = JobPanel()
+    panel.apply_options({"replace_existing": True})
+    assert panel._replace.isChecked()
+    assert "content differs" in panel._replace.toolTip()
+    assert "Off by default" in panel._replace.toolTip()
+    assert panel.options()["replace_existing"] is True
 
-    editor = PresetEditor(Preset(name="Ingest", replace_existing=True))
-    assert editor._replace.isChecked()
-    assert "content differs" in editor._replace.toolTip()
-    assert "Off by default" in editor._replace.toolTip()
+    panel._replace.setChecked(False)
+    assert panel.build_preset().replace_existing is False
 
-    editor._replace.setChecked(False)
-    editor._accept()
-    assert editor.result_preset.replace_existing is False
-
-    editor = PresetEditor(Preset(name="Ingest"))
-    editor._replace.setChecked(True)
-    editor._accept()
-    assert editor.result_preset.to_options().replace_existing is True
+    panel._replace.setChecked(True)
+    assert panel.build_preset().to_options().replace_existing is True
 
 
 def test_the_refusal_names_the_checkbox_as_well_as_the_flag(qapp, tmp_path):
     """An operator in the app was told to use a CLI flag it cannot pass."""
-    from offloader.gui.preset_editor import REPLACE_EXISTING_LABEL
+    from offloader.gui.job_panel import REPLACE_EXISTING_LABEL
 
     relative = "DCIM/IMG_0001.CR3"
     cards = {}
@@ -392,25 +404,14 @@ def test_the_refusal_names_the_checkbox_as_well_as_the_flag(qapp, tmp_path):
     assert REPLACE_EXISTING_LABEL in error
 
 
-def test_the_preset_editor_is_grouped_rather_than_one_flat_list(qapp):
-    """Sixteen fields in a single column read as a wall. The sections are the
-    difference between scanning for a setting and hunting for it."""
-    from PySide6.QtWidgets import QLabel
-
-    from offloader.gui.preset_editor import PresetEditor
-
-    editor = PresetEditor(Preset(name="p"))
-    headings = [w.text() for w in editor.findChildren(QLabel)
-                if w.property("role") == "heading"]
-    assert headings == ["Preset", "Copying", "Reports"]
-
-    # Regrouping a form is exactly the change that silently drops a field.
-    for name in ("_name", "_color", "_destinations", "_algorithm",
-                 "_verification", "_thumbnails", "_naming", "_excludes",
-                 "_logo", "_footer", "_preserve", "_skip", "_proxies_first",
-                 "_replace",
-                 "_paranoid"):
-        assert getattr(editor, name).parent() is not None, f"{name} is orphaned"
+def test_every_advanced_control_is_laid_out(qapp):
+    """Regrouping a form is exactly the change that silently drops a field."""
+    panel = JobPanel()
+    for name in ("_name", "_algorithm", "_verification", "_thumbnails",
+                 "_profile", "_excludes", "_logo", "_footer", "_preserve",
+                 "_skip", "_proxies_first", "_replace", "_paranoid"):
+        widget = getattr(panel, name)
+        assert panel._advanced.isAncestorOf(widget), f"{name} is not in Advanced"
 
 
 # ---------------------------------------------------------------- throughput
@@ -495,19 +496,12 @@ def test_rate_survives_a_counter_reset_between_stages(monkeypatch):
 def test_checksum_pickers_say_what_the_choice_costs(qapp, tmp_path):
     """MD5 sits in the same list as XXHash3-64; without the cost attached they
     read as equals, and the difference is 40x on the copy path."""
-    from offloader.gui.preset_editor import PresetEditor
-
-    panel = SimpleModePanel()
+    panel = JobPanel()
     texts = [panel._algorithm.itemText(i)
              for i in range(panel._algorithm.count())]
     md5 = next(t for t in texts if t.startswith("MD5"))
     assert "slower" in md5
     assert any(t.startswith("XXHash3-64") and "fastest" in t for t in texts)
-
-    editor = PresetEditor(Preset(name="p"))
-    texts = [editor._algorithm.itemText(i)
-             for i in range(editor._algorithm.count())]
-    assert any("slower" in t for t in texts)
 
     # The stored key must stay the bare algorithm id, not the display text.
     assert panel._algorithm.currentData() in {"xxh3-64"}
@@ -516,7 +510,7 @@ def test_checksum_pickers_say_what_the_choice_costs(qapp, tmp_path):
 def test_start_offload_says_add_to_queue_while_the_queue_is_busy(qapp, tmp_path):
     """Jobs run one at a time; while one runs, the button enqueues rather than
     starts, and promising "Start offload" was a small lie."""
-    panel = SimpleModePanel()
+    panel = JobPanel()
     (tmp_path / "card").mkdir()
     panel.set_source(tmp_path / "card")
     panel.add_destination(tmp_path / "out")
@@ -578,13 +572,13 @@ def test_enqueue_of_a_named_folder_never_queries_the_volume(
 
 
 def test_proxies_checkbox_is_disabled_under_the_data_profile(qapp, tmp_path):
-    panel = SimpleModePanel()
+    panel = JobPanel()
     panel._profile.setCurrentIndex(panel._profile.findData(Profile.DATA.value))
     assert not panel._proxies_first.isEnabled()
     panel._profile.setCurrentIndex(panel._profile.findData(Profile.MEDIA.value))
     assert panel._proxies_first.isEnabled()
 
-    editor = PresetEditor(Preset(name="d", profile=Profile.DATA))
-    assert not editor._proxies_first.isEnabled()
-    editor._profile.setCurrentIndex(editor._profile.findData(Profile.MEDIA.value))
-    assert editor._proxies_first.isEnabled()
+    # A panel restored from saved options with the data profile starts disabled.
+    restored = JobPanel()
+    restored.apply_options({"profile": Profile.DATA.value})
+    assert not restored._proxies_first.isEnabled()

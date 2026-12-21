@@ -6,8 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -20,10 +20,10 @@ from PySide6.QtWidgets import (
 
 from ..util import format_elapsed, format_size
 from . import theme
-from .widgets import button, label, row
+from .widgets import Led, MiniMeter, _paint_meter, button, label, row, section
 from .worker import JobState, QueueController, QueueItem
 
-COLUMNS = ("Job", "Source", "Preset", "Status", "Progress", "Throughput")
+COLUMNS = ("Job", "Source", "Options", "Status", "Progress", "Throughput")
 COL_STATUS = 3
 COL_PROGRESS = 4
 COL_THROUGHPUT = 5
@@ -68,6 +68,37 @@ def _active_summary(item: QueueItem) -> str:
     return text
 
 
+def _state_colour(item: QueueItem) -> str:
+    if item.state is JobState.FAILED:
+        return theme.BAD
+    if item.state is JobState.PAUSED:
+        return theme.WARN
+    if item.state is JobState.DONE:
+        return theme.OK
+    if item.state.is_terminal:
+        return theme.FG_MUTED
+    if item.state is JobState.RUNNING:
+        return theme.ACCENT
+    return theme.FG_MUTED
+
+
+def _stage_text(item: QueueItem) -> str:
+    """What the running job is doing, in the operator's word for it."""
+    if item.state is JobState.RUNNING:
+        return STAGE_VERBS.get(item.stage, item.stage.capitalize() or "Running")
+    return item.status_text
+
+
+def _mono_font(point_size: int) -> QFont:
+    font = QFont()
+    for family in ("JetBrains Mono", "Cascadia Code", "Consolas", "DejaVu Sans Mono"):
+        font.setFamily(family)
+        if QFont(family).exactMatch():
+            break
+    font.setPointSize(point_size)
+    return font
+
+
 class QueueModel(QAbstractTableModel):
     def __init__(self, controller: QueueController, parent=None) -> None:
         super().__init__(parent)
@@ -97,7 +128,7 @@ class QueueModel(QAbstractTableModel):
             return (
                 item.name,
                 str(item.source),
-                item.preset.name,
+                f"{item.preset.algorithm} · {item.preset.verification.value}",
                 item.status_text,
                 "",                      # painted by ProgressDelegate
                 _throughput(item),
@@ -106,10 +137,24 @@ class QueueModel(QAbstractTableModel):
         if role == Qt.UserRole and column == COL_PROGRESS:
             return item.fraction
 
+        if role == Qt.UserRole + 1 and column == COL_PROGRESS:
+            return _state_colour(item)
+
         if role == Qt.ForegroundRole and column == COL_STATUS:
             state = ("failed" if item.state is JobState.FAILED
                      else item.status_text.lower())
             return QColor(theme.status_color(state))
+
+        if role == Qt.ForegroundRole and column in (1, 2, len(COLUMNS) - 1):
+            return QColor(theme.FG_MUTED)
+
+        if role == Qt.FontRole and column in (1, 2, COL_STATUS, len(COLUMNS) - 1):
+            font = _mono_font(9)
+            if column == COL_STATUS:
+                font.setBold(True)
+                font.setCapitalization(QFont.AllUppercase)
+                font.setLetterSpacing(QFont.AbsoluteSpacing, 1.2)
+            return font
 
         if role == Qt.ToolTipRole:
             if item.error:
@@ -156,51 +201,42 @@ class QueueModel(QAbstractTableModel):
 
 
 class ProgressDelegate(QStyledItemDelegate):
-    """Draws the progress column as a bar with its percentage beside it.
+    """Draws the progress column as a segmented meter with its percentage
+    beside it.
 
-    The colours are chosen against both grounds the cell can have: on the
-    normal row the old accent-on-near-black bar read fine, but the running row
-    is auto-selected, and an accent bar on the accent selection colour was
-    invisible, the operator's own job was the one row without a readable bar.
+    The colours are chosen against both grounds the cell can have: the running
+    row is auto-selected, and a bar the colour of the selection was invisible,
+    the operator's own job was the one row without a readable bar. The
+    selection fill is the dim accent and the track is a lighter well than the
+    table ground, so the meter reads on either.
     """
 
-    TEXT_WIDTH = 40
-    BAR_HEIGHT = 10
+    TEXT_WIDTH = 48
+    BAR_HEIGHT = 7
 
     def paint(self, painter: QPainter, option, index) -> None:
         fraction = index.data(Qt.UserRole)
         if fraction is None:
             super().paint(painter, option, index)
             return
+        colour = index.data(Qt.UserRole + 1) or theme.ACCENT
 
-        selected = bool(option.state & QStyle.State_Selected)
         painter.save()
-        if selected:
-            painter.fillRect(option.rect, option.palette.highlight())
+        if option.state & QStyle.State_Selected:
+            painter.fillRect(option.rect, QColor(theme.ACCENT_DIM))
 
-        rect = option.rect.adjusted(6, 0, -6, 0)
-        bar = rect.adjusted(0, (rect.height() - self.BAR_HEIGHT) // 2,
-                            -self.TEXT_WIDTH,
-                            -(rect.height() - self.BAR_HEIGHT) // 2)
+        rect = option.rect.adjusted(8, 0, -self.TEXT_WIDTH, 0)
+        bar = QRectF(rect.left(), rect.top() + (rect.height() - self.BAR_HEIGHT) / 2,
+                     rect.width(), self.BAR_HEIGHT)
+        _paint_meter(painter, bar, float(fraction), colour, segments=20,
+                     track=theme.PROGRESS_TRACK)
 
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 90) if selected
-                         else QColor(theme.PROGRESS_TRACK))
-        painter.drawRoundedRect(bar, 4, 4)
-
-        clamped = max(0.0, min(1.0, float(fraction)))
-        width = int(bar.width() * clamped)
-        if width > 0:
-            filled = bar.adjusted(0, 0, width - bar.width(), 0)
-            painter.setBrush(QColor("#ffffff") if selected
-                             else QColor(theme.ACCENT))
-            painter.drawRoundedRect(filled, 4, 4)
-
-        text_rect = rect.adjusted(rect.width() - self.TEXT_WIDTH + 6, 0, 0, 0)
-        painter.setPen(QColor("#ffffff") if selected else QColor(theme.FG))
-        painter.drawText(text_rect, Qt.AlignRight | Qt.AlignVCenter,
-                         f"{clamped * 100:.0f}%")
+        painter.setFont(_mono_font(9))
+        painter.setPen(QPen(QColor(colour if fraction > 0 else theme.FG_FAINT)))
+        painter.drawText(option.rect.adjusted(0, 0, -8, 0),
+                         Qt.AlignRight | Qt.AlignVCenter,
+                         f"{float(fraction) * 100:3.0f}%")
         painter.restore()
 
 
@@ -220,7 +256,10 @@ def reveal(path: Path) -> None:
 
 
 class QueuePanel(QWidget):
-    """Queue table plus the transport controls that act on the selection."""
+    """A one-line strip that always shows what is happening, and the full
+    table with its transport controls one click away."""
+
+    expandedChanged = Signal(bool)
 
     def __init__(self, controller: QueueController, parent=None) -> None:
         super().__init__(parent)
@@ -235,7 +274,10 @@ class QueuePanel(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
-        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setMinimumHeight(150)
+        self.table.setMaximumHeight(210)
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -243,20 +285,20 @@ class QueuePanel(QWidget):
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.Fixed)
-        header.resizeSection(4, 170)
+        header.resizeSection(4, 210)
         # Fixed, not ResizeToContents: the rate string changes width on every
         # update, and letting it drive the layout shoved the column, the one
         # being read, around as values grew and shrank.
         header.setSectionResizeMode(COL_THROUGHPUT, QHeaderView.Fixed)
         header.resizeSection(COL_THROUGHPUT, 190)
 
-        self._pause = button("Pause", flat=True)
-        self._cancel = button("Cancel", flat=True)
-        self._up = button("Move up", flat=True, tooltip="Run this job sooner")
-        self._down = button("Move down", flat=True, tooltip="Run this job later")
-        self._remove = button("Remove", flat=True)
-        self._reports = button("Show reports", flat=True)
-        self._clear = button("Clear finished", flat=True)
+        self._pause = button("Pause", ghost=True)
+        self._cancel = button("Cancel", ghost=True)
+        self._up = button("▲", ghost=True, tooltip="Run this job sooner")
+        self._down = button("▼", ghost=True, tooltip="Run this job later")
+        self._remove = button("Remove", ghost=True)
+        self._reports = button("Reports", ghost=True)
+        self._clear = button("Clear finished", ghost=True)
 
         self._pause.clicked.connect(self._toggle_pause)
         self._cancel.clicked.connect(self._cancel_selected)
@@ -266,15 +308,36 @@ class QueuePanel(QWidget):
         self._reports.clicked.connect(self._open_reports)
         self._clear.clicked.connect(controller.clear_finished)
 
-        self._empty = label("Nothing queued. Drop a card on a preset to start.",
-                            "muted")
+        # ------------------------------------------------------------ strip
+        self._count = label("", "readout")
+        self._empty = label("NO JOBS  ·  choose a source and a destination to start",
+                            "readout")
+        self._live_led = Led(theme.FG_FAINT)
+        self._live_name = label("", "dim")
+        self._live_status = label("", "readout")
+        self._live_meter = MiniMeter(150)
+        self._live_percent = label("", "readout")
+        self._live_rate = label("", "readout")
+        self._live = row(self._live_led, self._live_name, 4, self._live_status, 10,
+                         self._live_meter, self._live_percent, 10, self._live_rate,
+                         spacing=6)
 
-        # The running job promoted to where the eye already is: the queue rows
-        # are 30 px tall at the bottom of the window, and a job in flight
-        # looked almost identical to an idle queue.
-        self._active = label("", "heading")
-        self._active.setStyleSheet(f"color: {theme.ACCENT};")
-        self._active.setVisible(False)
+        self._details = button("Details ▸", ghost=True)
+        self._details.setCheckable(True)
+        self._details.toggled.connect(self.set_expanded)
+
+        strip = row(section("Queue"), 8, self._count, 14, self._empty, self._live,
+                    None, self._details, spacing=6)
+
+        self._body = QWidget()
+        body = QVBoxLayout(self._body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(8)
+        body.addWidget(self.table)
+        body.addWidget(row(self._pause, self._cancel, 12, self._up, self._down,
+                           12, self._remove, self._reports, None, self._clear,
+                           spacing=6))
+        self._body.setVisible(False)
 
         # Repaints the decaying rate during stalls, when no progress events
         # arrive to do it. Runs only while a job is active.
@@ -284,13 +347,9 @@ class QueuePanel(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        layout.addWidget(row(label("Queue", "heading"), None, self._clear))
-        layout.addWidget(self._active)
-        layout.addWidget(self._empty)
-        layout.addWidget(self.table, 1)
-        layout.addWidget(row(self._pause, self._cancel, 12, self._up, self._down,
-                             12, self._remove, self._reports, None))
+        layout.setSpacing(10)
+        layout.addWidget(strip)
+        layout.addWidget(self._body)
 
         self.table.selectionModel().selectionChanged.connect(self._sync_buttons)
         controller.itemsChanged.connect(self._sync_buttons)
@@ -298,23 +357,56 @@ class QueuePanel(QWidget):
         controller.jobStarted.connect(self._select_job)
         self._sync_buttons()
 
-    def _active_item(self) -> QueueItem | None:
-        return next((i for i in self.controller.items
-                     if i.state in (JobState.RUNNING, JobState.PAUSED)), None)
+    # ---------------------------------------------------------------- strip
+    @property
+    def expanded(self) -> bool:
+        return self._details.isChecked()
 
-    def _update_active(self) -> None:
-        item = self._active_item()
-        if item is None:
-            self._active.setVisible(False)
-            self._ticker.stop()
-            return
-        self._active.setText(_active_summary(item))
-        self._active.setVisible(True)
-        if not self._ticker.isActive():
+    def set_expanded(self, expanded: bool) -> None:
+        if self._details.isChecked() != expanded:
+            self._details.blockSignals(True)
+            self._details.setChecked(expanded)
+            self._details.blockSignals(False)
+        self._body.setVisible(expanded)
+        self._details.setText("DETAILS ▾" if expanded else "DETAILS ▸")
+        self.expandedChanged.emit(expanded)
+
+    def _refresh_strip(self) -> None:
+        items = self.controller.items
+        self._empty.setVisible(not items)
+        self._live.setVisible(bool(items))
+        total = len(items)
+        done = sum(1 for i in items if i.state.is_terminal)
+        self._count.setText(f"{done}/{total}" if total else "")
+
+        # The rate decays during a stall, when no progress events arrive to say
+        # so; the ticker repaints it, and runs only while a job is active.
+        active = any(i.state in (JobState.RUNNING, JobState.PAUSED) for i in items)
+        if active and not self._ticker.isActive():
             self._ticker.start()
+        elif not active:
+            self._ticker.stop()
+        if not items:
+            return
+
+        focus = next((i for i in items if i.state is JobState.RUNNING), None) \
+            or next((i for i in items if i.state is JobState.PAUSED), None) \
+            or items[-1]
+        colour = _state_colour(focus)
+        self._live_led.set_colour(colour, pulse=focus.state is JobState.RUNNING)
+        self._live_name.setText(focus.name)
+        self._live_status.setText(_stage_text(focus).upper())
+        self._live_status.setStyleSheet(f"color: {colour};")
+        self._live_meter.set_value(focus.fraction, colour)
+        self._live_percent.setText(f"{focus.fraction * 100:3.0f}%")
+        self._live_rate.setText(_throughput(focus))
+        # The file being read does not fit in a one-line strip; hover for it.
+        self._live.setToolTip(_active_summary(focus)
+                              if focus.state in (JobState.RUNNING, JobState.PAUSED)
+                              else "")
 
     def _tick(self) -> None:
-        self._update_active()
+        self._refresh_strip()
         self.model.refresh_throughput()
 
     def _select_job(self, identifier: int) -> None:
@@ -336,10 +428,7 @@ class QueuePanel(QWidget):
         return self.model.item_at(indexes[0])
 
     def _sync_buttons(self) -> None:
-        has_rows = bool(self.controller.items)
-        self._empty.setVisible(not has_rows)
-        self.table.setVisible(has_rows)
-        self._update_active()
+        self._refresh_strip()
 
         item = self._selected()
         running = item is not None and item.state is JobState.RUNNING
@@ -348,7 +437,7 @@ class QueuePanel(QWidget):
         terminal = item is not None and item.state.is_terminal
 
         self._pause.setEnabled(running or paused)
-        self._pause.setText("Resume" if paused else "Pause")
+        self._pause.setText("RESUME" if paused else "PAUSE")
         self._cancel.setEnabled(item is not None and not terminal)
         self._up.setEnabled(queued)
         self._down.setEnabled(queued)
