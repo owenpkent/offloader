@@ -508,7 +508,11 @@ Volumes that look like camera media are badged `CARD` and sorted to the top —
 detected by the marker directories cameras write (`DCIM`, `PRIVATE`, `XDROOT`
 and friends) or by a root full of camera originals, since a Blackmagic card
 writes clips straight to the root and a reader in a dock reports as a fixed
-disk.
+disk. On Linux the panel reads the kernel's mount table, so a card mounted under
+`/media/<user>/` or `/run/media/<user>/` appears with its filesystem type.
+Pseudo and system mounts stay out of the list; NFS and SMB shares are kept
+and classified as network volumes, so they can be chosen as destinations,
+but they are never offered as cards.
 
 Along the bottom is the **queue**: a one-line strip with the running job's
 name, stage, meter and throughput, and a *Details* toggle for the full table
@@ -644,7 +648,7 @@ pytest --cov=offloader --cov-report=term-missing
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,
-preset and history persistence, card detection, PDF geometry read back with
+preset and history persistence, card and mount-table detection, PDF geometry read back with
 PyMuPDF, the CLI, and the GUI.
 
 The GUI tests run on Qt's offscreen platform and drive the real queue
