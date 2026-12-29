@@ -27,9 +27,10 @@ from ..util import (
     format_job_datetime,
     format_sample_rate,
     format_size,
+    xml_safe,
 )
 from . import fonts, icons, layout
-from .csv_report import UNRESOLVED_TITLE
+from .csv_report import UNRESOLVED_TITLE, WARNINGS_TITLE
 
 
 @dataclass(frozen=True)
@@ -549,28 +550,25 @@ class PdfReport:
 
         self.y = top + height
 
-    # ------------------------------------------------------------ unresolved
-    def _draw_unresolved(self) -> None:
-        """What a timeline job did not supply, after everything it did.
-
-        Only drawn when there is something to say, so a card's report keeps
-        the reference layout exactly. "Final Status: Incomplete" in the header
-        points here.
-        """
-        lines = self.job.unresolved
+    # ------------------------------------------------------------ notices
+    def _draw_notice(self, title: str, lines: list[str]) -> None:
+        """Append a list without moving any of the reference rows."""
+        if not lines:
+            return
         size = layout.SIZE_META
         pitch = size + 2.5
         self._ensure(layout.DETAIL_TITLE_GAP + layout.DETAIL_PITCH)
         baseline = self.y + layout.DETAIL_TITLE_GAP
         self._draw_text(layout.DETAIL_TITLE_X, baseline,
-                        f"{UNRESOLVED_TITLE} ({len(lines)})",
+                        f"{title} ({len(lines)})",
                         layout.SIZE_HEADER, bold=True, color=layout.COLOR_LABEL)
         self.y = baseline + 4.0
         width = layout.DETAIL_MAX_X - layout.DETAIL_NAME_X
         for line in lines:
             # Wrapped, never elided: the middle of a path is often the part
             # that says which of two same-named files is meant.
-            for index, piece in enumerate(self._wrap(line, size, width)):
+            text = " ".join(xml_safe(line).splitlines())
+            for index, piece in enumerate(self._wrap(text, size, width)):
                 self._ensure(pitch)
                 self.y += pitch
                 x = layout.DETAIL_NAME_X + (0.0 if index == 0 else 8.0)
@@ -617,8 +615,8 @@ class PdfReport:
             for index, entry in enumerate(self.job.files):
                 self._draw_detail_entry(entry, index)
 
-        if self.job.unresolved:
-            self._draw_unresolved()
+        self._draw_notice(UNRESOLVED_TITLE, self.job.unresolved)
+        self._draw_notice(WARNINGS_TITLE, self.job.warnings)
 
         self._draw_footer()
         self.canvas.save()

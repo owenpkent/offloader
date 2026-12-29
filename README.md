@@ -289,6 +289,12 @@ which is why it is opt-in. See
 
 ## Reports
 
+Every job warning appears in the PDF after the file details and in the HTML
+below the summary. The CSV appends warnings as single-cell comment rows
+starting with `#` after the file table and any unresolved references. A CSV
+reader can still read the header on row 3 and stop at the first blank row.
+Warnings leave the verification verdict unchanged.
+
 - **PDF** — the parity target. Header summary, one banded row per clip with a
   four-frame contact sheet and metadata, then a full source/destination listing
   with per-file verdicts.
@@ -635,13 +641,13 @@ Full verification only when every present destination was hashed.
 
 ```sh
 pip install -e ".[dev]"
-pytest                      # 916 tests, ~20s
+pytest                      # 1,325 tests with the development dependencies
 pytest --fuzz               # same suite, 3000 examples per property (~3 min)
 ruff check src tests
 pytest --cov=offloader --cov-report=term-missing
 ```
 
-916 tests at 89% line coverage. They cover formatting against the reference's
+The 1,325 tests cover formatting against the reference's
 exact strings, checksum vectors and streaming equivalence, copy/verify
 behaviour including simulated destination corruption, pause/resume/cancel
 concurrency, retry discrimination, BRAW container parsing, ffprobe parsing,

@@ -122,6 +122,7 @@ def _audio_columns(media) -> list:
 
 #: The heading every report gives the media a timeline job did not supply.
 UNRESOLVED_TITLE = "Unresolved timeline references, NOT supplied by this job"
+WARNINGS_TITLE = "Job warnings"
 
 
 def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path:
@@ -204,12 +205,14 @@ def write_csv(job: Job, path: Path, *, delimiter: str = ",", **_options) -> Path
                     + extra
                 )
 
-        if job.unresolved:
-            # After the file rows, so a reader that takes row 3 as the header
-            # and stops at the first comment still parses, and labelled so
-            # nobody mistakes the table above for the whole of the cut.
+        # Append comments only after the file rows. Readers can still take
+        # row 3 as the header and stop at the first blank row.
+        for title, lines in ((UNRESOLVED_TITLE, job.unresolved),
+                             (WARNINGS_TITLE, job.warnings)):
+            if not lines:
+                continue
             writer.writerow([])
-            writer.writerow([f"# {UNRESOLVED_TITLE} ({len(job.unresolved)})"])
-            for line in job.unresolved:
+            writer.writerow([f"# {title} ({len(lines)})"])
+            for line in lines:
                 writer.writerow([f"# {line}"])
     return path
