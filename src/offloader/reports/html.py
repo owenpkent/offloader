@@ -22,8 +22,9 @@ from ..util import (
     format_job_datetime,
     format_sample_rate,
     format_size,
+    xml_safe,
 )
-from .csv_report import UNRESOLVED_TITLE
+from .csv_report import UNRESOLVED_TITLE, WARNINGS_TITLE
 
 _STYLE = """
 :root {
@@ -68,9 +69,11 @@ tbody tr:nth-child(odd) { background: var(--band); }
 td.name { color: var(--label); font-weight: bold; white-space: nowrap; }
 .status-Verified { color: var(--ok); font-weight: bold; }
 .status-Failed { color: var(--bad); font-weight: bold; }
-.unresolved { border: 2px solid var(--bad); padding: 8px 12px; margin-top: 14px; }
-.unresolved h2 { color: var(--bad); font-size: 16px; font-weight: bold; margin: 0 0 6px; }
-.unresolved li { font-size: 11px; word-break: break-all; }
+.unresolved, .warnings { border: 2px solid var(--bad); padding: 8px 12px; margin-top: 14px; }
+.unresolved h2, .warnings h2 { font-size: 16px; font-weight: bold; margin: 0 0 6px; }
+.unresolved h2 { color: var(--bad); }
+.warnings { border-color: var(--label); }
+.unresolved li, .warnings li { font-size: 11px; word-break: break-all; }
 footer { margin-top: 28px; border-top: 1px solid var(--rule); padding-top: 8px;
          font-size: 10px; color: var(--muted); }
 .wrap { overflow-x: auto; }
@@ -87,6 +90,14 @@ def _data_uri(path: Path) -> str | None:
 
 def _esc(value: object) -> str:
     return html.escape(str(value), quote=True)
+
+
+def _notice(kind: str, title: str, lines: list[str]) -> str:
+    if not lines:
+        return ""
+    items = "".join(f"<li>{_esc(xml_safe(line))}</li>" for line in lines)
+    return (f'<div class="{kind}"><h2>{_esc(title)} ({len(lines)})</h2>'
+            f'<ul>{items}</ul></div>')
 
 
 def _clip_meta(job: Job, entry: FileEntry) -> str:
@@ -249,11 +260,8 @@ def write_html(job: Job, path: Path, *, thumbnails: bool = True, **_options) -> 
 
     # Straight under the summary, above the clips: what the job did not
     # supply is the first thing a reader of a partial cut needs to see.
-    unresolved = ""
-    if job.unresolved:
-        items = "".join(f"<li>{_esc(line)}</li>" for line in job.unresolved)
-        unresolved = (f'<div class="unresolved"><h2>{_esc(UNRESOLVED_TITLE)} '
-                      f'({len(job.unresolved)})</h2><ul>{items}</ul></div>')
+    unresolved = _notice("unresolved", UNRESOLVED_TITLE, job.unresolved)
+    warnings = _notice("warnings", WARNINGS_TITLE, job.warnings)
 
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -264,7 +272,7 @@ def write_html(job: Job, path: Path, *, thumbnails: bool = True, **_options) -> 
 <div class="summary">
 {''.join(f'<div><b>{_esc(k)}:</b> {_esc(v)}</div>' for k, v in summary if v)}
 </div>
-{unresolved}
+{unresolved}{warnings}
 {''.join(clips)}
 <h2>All file details for root source: {_esc(job.name)}</h2>
 <div class="paths"><div><b>Full Path:</b> {_esc(job.source_root)}</div>{destinations}</div>

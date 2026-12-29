@@ -117,6 +117,17 @@ Windows paths are not, so a detail line that would cross x 775 first shrinks
 toward 4 pt, then middle-elides its longest path run. Head and tail identify a
 path; the middle usually does not.
 
+## Job warnings
+
+When a job has warnings, the PDF appends them after the file details and
+any unresolved timeline references. The section is also present when file
+details are disabled. It uses the same layout as the unresolved references.
+
+The title includes the count and starts at x 15, 50 pt below the previous section. Lines
+are 6 pt with an 8.5 pt pitch and 1.5 pt between entries. Continuation lines
+indent 8 pt. Long paths wrap within x 775 and continue on the next page
+before the baseline would pass y 588. A clean report reserves no space here.
+
 ## Footer
 
 Baseline 596 on every page: product and version at x 15, `Page N` at x 702,

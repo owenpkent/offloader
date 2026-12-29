@@ -156,8 +156,8 @@ unchanged. A recorded number that is not an integer is kept as written and
 reported in a warning.
 
 Where the chain and the disk disagree, the entry is kept and the job gets a
-warning, which the terminal prints and the app shows when the job ends (the
-PDF, HTML and CSV reports do not print job warnings):
+warning. The terminal and the app show warnings when the job ends. The PDF,
+HTML and CSV reports include the full list. A warning can mean any of the following.
 
 - a recorded generation's file is missing, or hashes to something other than
   its recorded C4: the chain no longer matches it;

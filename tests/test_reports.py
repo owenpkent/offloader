@@ -182,6 +182,62 @@ def test_pagination_spills_to_more_pages(sample_job: Job, tmp_path: Path):
 # ------------------------------------------------------------------ CSV
 
 
+def test_csv_job_warnings_follow_existing_rows(sample_job: Job, tmp_path: Path):
+    sample_job.unresolved = ["missing.mov"]
+    path = write_csv(sample_job, tmp_path / "report.csv")
+    with path.open(encoding="utf-8", newline="") as stream:
+        original = list(csv.reader(stream))
+    sample_job.warnings = ['=clip, "one".mov was empty', "kept the old manifest"]
+    write_csv(sample_job, path)
+    with path.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+
+    assert rows == original + [
+        [], ["# Job warnings (2)"],
+        ['# =clip, "one".mov was empty'], ["# kept the old manifest"],
+    ]
+
+
+def test_html_job_warnings_are_escaped_and_separate(sample_job: Job, tmp_path: Path):
+    sample_job.unresolved = ["missing.mov"]
+    sample_job.warnings = ["skipped <clip> & sound", "empty file"]
+    text = write_html(sample_job, tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "missing.mov" in text
+    assert text.index("missing.mov") < text.index("Job warnings (2)") < text.index("A001_C001.mov")
+    assert "<li>skipped &lt;clip&gt; &amp; sound</li><li>empty file</li>" in text
+
+
+def test_pdf_job_warnings_wrap_and_paginate(sample_job: Job, tmp_path: Path):
+    long_path = "disk/" * 80 + "last.mov"
+    sample_job.warnings = [f"Warning for clip {i:03}" for i in range(80)] + [long_path]
+    path = write_pdf(sample_job, tmp_path / "report.pdf", detail_section=False)
+    with fitz.open(path) as doc:
+        assert len(doc) >= 2
+        spans = [span for page in doc for span in _spans(page)]
+        title = _find(spans, "Job warnings (81)")
+        assert title["origin"][0] == pytest.approx(layout.DETAIL_TITLE_X)
+        entries = [s for s in spans if s["text"].startswith("Warning for clip")]
+        assert [s["text"] for s in entries] == sample_job.warnings[:-1]
+        for span in entries:
+            assert layout.CONTENT_TOP <= span["origin"][1] <= layout.CONTENT_BOTTOM
+        assert long_path in "".join(s["text"] for s in spans)
+        for span in spans:
+            if "disk/" in span["text"]:
+                assert span["bbox"][2] <= layout.DETAIL_MAX_X + 0.1
+        for page in doc:
+            footer = _find(_spans(page), f"Page {page.number + 1}")
+            assert footer["origin"][1] == pytest.approx(layout.FOOTER_BASELINE)
+
+
+def test_no_job_warnings_section_on_clean_reports(sample_job: Job, tmp_path: Path):
+    assert "Job warnings" not in write_html(
+        sample_job, tmp_path / "clean.html").read_text(encoding="utf-8")
+    assert "Job warnings" not in write_csv(
+        sample_job, tmp_path / "clean.csv").read_text(encoding="utf-8")
+    with fitz.open(write_pdf(sample_job, tmp_path / "clean.pdf")) as doc:
+        assert "Job warnings" not in "".join(page.get_text() for page in doc)
+
+
 def test_csv_has_a_row_per_destination(sample_job: Job, tmp_path: Path):
     path = write_csv(sample_job, tmp_path / "JobReport.csv")
     rows = list(csv.reader(path.read_text(encoding="utf-8").splitlines()))
